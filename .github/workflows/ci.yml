@@ -1,28 +1,49 @@
-name: CI
+name: GridCraft workbook name scope validation
 
-# Quality gates for every push to main and every pull request (`cargo xtask ci`), through the
-# suite's shared gate workflow in craft-common-actions.
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    branches: [codex/ci-4888-workbook-scope]
 
 permissions:
   contents: read
 
-# A newer push to a PR branch cancels its older run; every push to main runs to the end.
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  gate:
-    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+  workbook-scope:
+    if: github.repository == 'yoriswind/gridcraft'
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@a767bf90659fff712ee5a4f3edfef707ff073e32
     with:
-      # The same craft-fonts commit as release.yml and freebsd.yml, so the gate tests the fonts that ship.
+      os: '["ubuntu-24.04"]'
+      timeout-minutes: 60
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       packages: >-
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
         libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+      command: |
+        set -euo pipefail
+        product=e34afe5f96cd551294fc6750fb9b14c189cfc436
+        baseline=8592732fc01e6d3831353ebaf08bfd5cad6c491b
+        git fetch --no-tags --depth=3 origin "$GITHUB_REF"
+        test "$(git rev-parse HEAD^)" = "$product"
+        test "$(git rev-parse "$product^")" = "$baseline"
+        test "$(git diff --name-only "$product" HEAD)" = .github/workflows/ci.yml
+        cargo fmt --all --check
+        cargo test --locked -p gridcraft-formula -p gridcraft-model -p gridcraft-calc --lib
+        cargo test --locked -p gridcraft-chart --lib volatile_defined_names_are_followed
+        cargo test --locked -p gridcraft-xlsx --lib chart
+        cargo test --locked -p gridcraft-engine --lib imported_pivot_chart_names_follow_edits_after_a_save
+        cargo test --locked -p gridcraft-engine --test it chart_workbook_names
+
+        # Restore only the old chart import. The exact new regression must show the old frozen cache.
+        chart_source=crates/xlsx/src/chart.rs
+        log="$RUNNER_TEMP/gridcraft-4888-negative.log"
+        trap 'git restore --source=HEAD --worktree -- "$chart_source"' EXIT
+        git restore --source="$baseline" --worktree -- "$chart_source"
+        if cargo test --locked -p gridcraft-xlsx --lib pivot_chart_workbook_and_sheet_names_stay_live_when_the_local_name_shadows >"$log" 2>&1; then
+          cat "$log"
+          exit 1
+        fi
+        cat "$log"
+        grep -F 'pivot_chart_workbook_and_sheet_names_stay_live_when_the_local_name_shadows ... FAILED' "$log"
+        grep -F 'left: "{9}"' "$log"
+        git restore --source=HEAD --worktree -- "$chart_source"
+        trap - EXIT
