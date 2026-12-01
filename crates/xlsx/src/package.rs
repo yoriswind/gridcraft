@@ -95,8 +95,12 @@ impl<'a> Package<'a> {
     }
 
     pub fn read_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
+        self.read_xml_with(part, xml::parse)
+    }
+
+    pub(crate) fn read_xml_with<T>(&mut self, part: &str, parse: impl FnOnce(&[u8]) -> Result<T, IoError>) -> Result<Option<T>, IoError> {
         match self.read(part)? {
-            Some(b) => xml::parse(&b).map(Some).map_err(|e| prefix(part, e)),
+            Some(b) => parse(&b).map(Some).map_err(|e| prefix(part, e)),
             None => Ok(None),
         }
     }

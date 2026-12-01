@@ -21,9 +21,9 @@ const PLV: &str = r#"<ext uri="{64002731-A6B0-56B0-2670-7721B7C09600}" xmlns:mx=
 /// A workbook whose `<extLst>` holds the kept extensions, interleaved with ones that point at
 /// other content (the data model, Google Sheets custom data); sheet "A" has a sparkline, Mac page
 /// layout settings and a web extension reference.
-fn package() -> Vec<u8> {
+fn package(extra_workbook_extension: &str) -> Vec<u8> {
     let workbook = format!(
-        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="27328"/><workbookPr/><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><calcPr calcId="191029"/><extLst>{X14_WB}<ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}" xmlns:x15="{NS_X15}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext>{X15_WB}{CALC}<ext uri="GOOGLESHEETSCUSTOMDATAVERSION2"><go:sheetsCustomData xmlns:go="http://customooxmlschemas.google.com/" r:id="rId9" roundtripDataChecksum="x"/></ext>{XLWCV}{ARCH_ID}</extLst></workbook>"#
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="27328"/><workbookPr/><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><calcPr calcId="191029"/><extLst>{X14_WB}<ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}" xmlns:x15="{NS_X15}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext>{X15_WB}{CALC}<ext uri="GOOGLESHEETSCUSTOMDATAVERSION2"><go:sheetsCustomData xmlns:go="http://customooxmlschemas.google.com/" r:id="rId9" roundtripDataChecksum="x"/></ext>{XLWCV}{ARCH_ID}{extra_workbook_extension}</extLst></workbook>"#
     );
     let sheet = format!(
         r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row></sheetData><extLst><ext uri="{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}" xmlns:x14="{NS_X14}"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:sparklineGroup><x14:colorSeries rgb="FF376092"/><x14:sparklines><x14:sparkline><xm:f>A!A1:B1</xm:f><xm:sqref>C1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext><ext uri="{{64002731-A6B0-56B0-2670-7721B7C09600}}" xmlns:mx="{NS_MX}"><mx:PLV Mode="1" OnePage="0" WScale="0"/></ext><ext uri="{{F7C9EE02-42E1-4005-9D12-6889AFFD525C}}" xmlns:x15="{NS_X15}"><x15:webExtensions><x15:webExtension appRef="{{00000000-0000-0000-0000-000000000000}}"/></x15:webExtensions></ext></extLst></worksheet>"#
@@ -56,7 +56,7 @@ fn ext_lst(xml: &str) -> &str {
 
 #[test]
 fn self_contained_extensions_survive_saves_in_source_order() {
-    let (wb, report) = read_xlsx(&package()).unwrap();
+    let (wb, report) = read_xlsx(&package("")).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
     assert!(
         w.contains("2 Excel extensions") && w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2"),
@@ -82,6 +82,60 @@ fn self_contained_extensions_survive_saves_in_source_order() {
         crate::xml::parse(sheet.as_bytes()).unwrap();
         crate::xml::parse(book.as_bytes()).unwrap();
     }
+}
+
+const LIBREOFFICE_CALC_URI: &str = "{7626C862-2A13-11E5-B345-FEFF819CDC9F}";
+
+fn libreoffice_calc_extension(properties: &str) -> String {
+    format!(r#"<ext uri="{LIBREOFFICE_CALC_URI}" xmlns:loext="http://schemas.libreoffice.org/">{properties}</ext>"#)
+}
+
+#[test]
+fn libreoffice_string_reference_settings_survive_saves() {
+    for syntax in ["ExcelA1", "ExcelR1C1", "CalcA1", "CalcA1ExcelA1", "Unspecified"] {
+        let xml = libreoffice_calc_extension(&format!(r#"<loext:extCalcPr stringRefSyntax="{syntax}"/>"#));
+        let alternate_prefix = xml.replace("xmlns:loext=", "xmlns:calc=").replace("<loext:", "<calc:");
+        let (wb, opened) = read_xlsx(&package(&alternate_prefix)).unwrap();
+        let saved = write_xlsx(&wb).unwrap();
+        let (reopened, again) = read_xlsx(&saved).unwrap();
+        let saved_again = write_xlsx(&reopened).unwrap();
+        for report in [opened, again] {
+            assert!(!report.warnings.iter().any(|w| w.contains(LIBREOFFICE_CALC_URI)), "{:?}", report.warnings);
+            assert_eq!(report.warnings.iter().any(|w| w.contains(syntax) && w.contains("INDIRECT may calculate differently")), syntax != "ExcelA1");
+        }
+        for bytes in [saved, saved_again] {
+            let workbook = part(&bytes, "xl/workbook.xml");
+            assert_eq!(ext_lst(&workbook).matches(xml.as_str()).count(), 1, "{workbook}");
+        }
+    }
+}
+
+#[test]
+fn unknown_or_nested_libreoffice_calculation_settings_are_still_reported() {
+    for properties in [
+        r#"<loext:extCalcPr stringRefSyntax="FutureSyntax"/>"#,
+        r#"<loext:extCalcPr stringRefSyntax=" ExcelA1 "/>"#,
+        r#"<loext:extCalcPr stringRefSyntax="ExcelA1" extra="1"/>"#,
+        r#"<loext:extCalcPr stringRefSyntax="ExcelA1"><loext:other/></loext:extCalcPr>"#,
+        r#"<loext:extCalcPr xmlns:loext="urn:unrelated" stringRefSyntax="ExcelA1"/>"#,
+        r#"<loext:extCalcPr loext:stringRefSyntax="ExcelA1"/>"#,
+    ] {
+        let xml = libreoffice_calc_extension(properties);
+        let (wb, report) = read_xlsx(&package(&xml)).unwrap();
+        assert!(report.warnings.iter().any(|w| w.contains(LIBREOFFICE_CALC_URI) && (w.contains("was dropped") || w.contains("were dropped"))));
+        let saved = write_xlsx(&wb).unwrap();
+        assert!(!part(&saved, "xl/workbook.xml").contains(LIBREOFFICE_CALC_URI));
+    }
+}
+
+#[test]
+fn libreoffice_extension_validation_cant_apply_to_a_different_element() {
+    let extensions = format!(
+        r#"<ext xmlns:x="urn:other" xmlns:loext="http://schemas.libreoffice.org/" x:uri="other" uri="{LIBREOFFICE_CALC_URI}"><loext:extCalcPr stringRefSyntax="ExcelA1"/></ext><ext xmlns:x="urn:other" x:uri="{LIBREOFFICE_CALC_URI}"><x:extCalcPr stringRefSyntax="ExcelA1"/></ext>"#
+    );
+    let (wb, report) = read_xlsx(&package(&extensions)).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains(LIBREOFFICE_CALC_URI)));
+    assert!(!part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml").contains(LIBREOFFICE_CALC_URI));
 }
 
 #[test]

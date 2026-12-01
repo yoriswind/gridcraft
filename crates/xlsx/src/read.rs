@@ -250,12 +250,17 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
 }
 
 /// Read the workbook XML selected by the package's root relationships.
-fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
-    let xml = match pkg.read_xml(part)? {
+fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, bool), IoError> {
+    let parse = |bytes: &[u8]| {
+        let workbook = xml::parse(bytes)?;
+        let calc_namespace_matches = crate::extlist::has_libreoffice_calc_namespace(bytes, &workbook);
+        Ok((workbook, calc_namespace_matches))
+    };
+    let (xml, calc_namespace_matches) = match pkg.read_xml_with(part, parse)? {
         Some(xml) => xml,
         None => {
             if pkg.has("xl/workbook.xml") && part != "xl/workbook.xml" {
-                pkg.read_xml("xl/workbook.xml")?.ok_or_else(|| IoError::Format("no workbook part".into()))?
+                pkg.read_xml_with("xl/workbook.xml", parse)?.ok_or_else(|| IoError::Format("no workbook part".into()))?
             } else if pkg.has("content.xml") {
                 return Err(IoError::Format("this is an OpenDocument file, not XLSX".into()));
             } else {
@@ -266,7 +271,7 @@ fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
     if xml.name != "workbook" {
         return Err(IoError::Format(format!("unexpected root element <{}> in workbook part", xml.name)));
     }
-    Ok(xml)
+    Ok((xml, calc_namespace_matches))
 }
 
 /// Read workbook-level settings before processing the individual sheets.
@@ -352,7 +357,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
-    let wb_xml = workbook_xml(&mut cx.pkg, &wb_part)?;
+    let (wb_xml, calc_namespace_matches) = workbook_xml(&mut cx.pkg, &wb_part)?;
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
@@ -562,7 +567,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, calc_namespace_matches);
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }

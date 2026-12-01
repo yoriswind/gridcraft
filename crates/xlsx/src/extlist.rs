@@ -42,6 +42,14 @@ const NS_MX: &str = "http://schemas.microsoft.com/office/mac/excel/2008/main";
 pub(crate) const CALC_FEATURES_URI: &str = "{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}";
 const NS_CALC_FEATURES: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures";
 
+const LIBREOFFICE_CALC_PROPERTIES: Allowed = Allowed {
+    uri: "{7626C862-2A13-11E5-B345-FEFF819CDC9F}",
+    prefix: "loext",
+    ns: "http://schemas.libreoffice.org/",
+    el: "extCalcPr",
+    attrs: &["stringRefSyntax"],
+};
+
 /// Kept workbook extensions.
 const WORKBOOK: &[Allowed] = &[
     // x15:workbookPr (CT_WorkbookPr in the 2010/11 schema).
@@ -105,6 +113,104 @@ fn rebuild(ext: &El, table: &[Allowed]) -> Option<String> {
     Some(x)
 }
 
+/// The permissive tree drops prefixes. Check the qualified Calc element against the same workbook bytes.
+pub(crate) fn has_libreoffice_calc_namespace(xml: &[u8], workbook: &El) -> bool {
+    use quick_xml::{
+        NsReader, XmlVersion,
+        events::{BytesStart, Event, attributes::Attribute},
+        name::ResolveResult,
+    };
+
+    fn sole_attribute<'a>(element: &'a BytesStart<'_>, name: &[u8]) -> Option<Attribute<'a>> {
+        let mut wanted = None;
+        for attr in element.attributes() {
+            let attr = attr.ok()?;
+            let key = attr.key.as_ref();
+            if key == b"xmlns" || key.starts_with(b"xmlns:") {
+                continue;
+            }
+            if key != name || wanted.is_some() {
+                return None;
+            }
+            wanted = Some(attr);
+        }
+        wanted
+    }
+
+    let Some(list) = workbook.child("extLst") else { return false };
+    let calc_uri = LIBREOFFICE_CALC_PROPERTIES.uri;
+    if list.kids("ext").filter(|element| uri(element).eq_ignore_ascii_case(calc_uri)).count() != 1 {
+        return false;
+    }
+    let data = crate::xml::to_utf8(xml);
+    let mut reader = NsReader::from_reader(data.as_ref());
+    let mut depth = 0;
+    let mut in_extensions = false;
+    let mut in_calc = false;
+    while let Ok((namespace, event)) = reader.read_resolved_event() {
+        let (element, opens) = match event {
+            Event::Start(element) => (element, true),
+            Event::Empty(element) => (element, false),
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 1 && in_extensions {
+                    break;
+                }
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        let spreadsheet = matches!(namespace, ResolveResult::Bound(ns) if matches!(ns.as_ref(),
+            b"http://schemas.openxmlformats.org/spreadsheetml/2006/main" | b"http://purl.oclc.org/ooxml/spreadsheetml/main"));
+        match (depth, element.local_name().as_ref()) {
+            (0, b"workbook") if !spreadsheet => return false,
+            (1, b"extLst") => {
+                if !opens || !spreadsheet {
+                    return false;
+                }
+                in_extensions = true;
+            }
+            (2, name) if in_extensions => {
+                in_calc = opens
+                    && spreadsheet
+                    && name == b"ext"
+                    && sole_attribute(&element, b"uri")
+                        .is_some_and(|attr| attr.normalized_value(XmlVersion::Explicit1_0).is_ok_and(|v| v.trim().eq_ignore_ascii_case(calc_uri)));
+            }
+            (3, name) if in_calc => {
+                return name == b"extCalcPr"
+                    && matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == LIBREOFFICE_CALC_PROPERTIES.ns.as_bytes())
+                    && sole_attribute(&element, b"stringRefSyntax").is_some();
+            }
+            _ => {}
+        }
+        if opens {
+            depth += 1;
+        }
+    }
+    false
+}
+
+/// Keeps the Calc setting in the XLSX without selecting a different formula evaluator.
+fn libreoffice_calc_properties(cx: &mut Ctx<'_>, ext: &El) -> Option<String> {
+    let [element] = ext.children.as_slice() else { return None };
+    let [(name, value)] = element.attrs.as_slice() else { return None };
+    let syntax = value.as_str();
+    let supported_syntax = matches!(syntax, "ExcelA1" | "ExcelR1C1" | "CalcA1" | "CalcA1ExcelA1" | "Unspecified");
+    if ext.attrs.len() != 1 || name != "stringRefSyntax" || !supported_syntax {
+        return None;
+    }
+    let xml = rebuild(ext, &[LIBREOFFICE_CALC_PROPERTIES])?;
+    // Calc uses the configured convention for INDIRECT unless the formula explicitly requests R1C1.
+    if syntax != "ExcelA1" {
+        cx.warn(format!(
+            "GridCraft kept LibreOffice's {syntax} string-reference setting for saving. INDIRECT may calculate differently under Excel reference rules."
+        ));
+    }
+    Some(xml)
+}
+
 /// The calcFeatures extension rebuilt: the feature names only.
 fn calc_features(ext: &El) -> Option<String> {
     let c = ext.child("calcFeatures")?;
@@ -143,7 +249,7 @@ fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
 
 /// Keeps the workbook's calcFeatures and allowlisted extensions from `ext_lst` (the workbook's
 /// `<extLst>`), in source order, as elements of slot `"ext"` of `p`; warns about the others.
-pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, p: &mut Preserved) {
+pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, p: &mut Preserved, calc_namespace_matches: bool) {
     let Some(list) = ext_lst else { return };
     let mut kept: Vec<String> = vec![];
     let mut lost = vec![];
@@ -152,7 +258,13 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, p: &mut Pres
         if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
             continue;
         }
-        let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) { calc_features(ext) } else { rebuild(ext, WORKBOOK) };
+        let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) {
+            calc_features(ext)
+        } else if u.eq_ignore_ascii_case(LIBREOFFICE_CALC_PROPERTIES.uri) {
+            if calc_namespace_matches { libreoffice_calc_properties(cx, ext) } else { None }
+        } else {
+            rebuild(ext, WORKBOOK)
+        };
         match x {
             Some(x) => {
                 kept.push(u.to_string());

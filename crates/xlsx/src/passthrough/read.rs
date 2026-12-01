@@ -194,7 +194,14 @@ impl KeptReader {
     }
 
     /// Package-root and workbook-level content.
-    pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
+    pub fn workbook(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        wb_part: &str,
+        wb_xml: &xml::El,
+        file_to_model: &[Option<usize>],
+        calc_namespace_matches: bool,
+    ) -> Option<Arc<Preserved>> {
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -298,7 +305,7 @@ impl KeptReader {
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
         // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
-        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p);
+        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p, calc_namespace_matches);
         (!p.is_empty()).then(|| Arc::new(p))
     }
 
