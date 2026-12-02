@@ -1,12 +1,12 @@
 //! Desktop spooler adapter. Discovery and submission never run on the UI thread.
 use gridcraft_ui_egui::printing::{Destination, Discover, Duplex, Printer, Settings, Submit};
 
-/// Returns a printer-discovery closure that enumerates `craft_print::printers()` on a named background thread and sends the mapped list through a channel.
+/// Lists print queues on a background thread without querying Windows printer drivers for capabilities.
 pub fn discover() -> Discover {
     Box::new(|| {
         let (sender, receiver) = std::sync::mpsc::channel();
         let _ = std::thread::Builder::new().name("print-discovery".into()).spawn(move || {
-            let printers = craft_print::printers().into_iter().map(Printer::from).collect();
+            let printers = craft_print::printer_queues().into_iter().map(Printer::from).collect();
             let _ = sender.send(printers);
         });
         receiver
