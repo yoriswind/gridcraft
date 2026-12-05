@@ -914,7 +914,7 @@ pub(crate) mod tests {
                 let sh = wb.sheet_mut(sheet).unwrap();
                 for row in 0..noise {
                     sh.set_value(CellRef::new(row, 9), Value::Number(2.0));
-                    sh.cells.set(CellRef::new(row, 10), Cell::formula(Formula::new(format!("=J{}*2", row + 1))));
+                    sh.cells.set(CellRef::new(row, 10), Cell::formula(Formula::new(&format!("=J{}*2", row + 1))));
                 }
             }
             let mut calc = Calc::new();
