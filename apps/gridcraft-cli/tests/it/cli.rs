@@ -292,3 +292,53 @@ fn a_script_line_with_an_unknown_key_stops_the_run() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn xlsx_if_nesting_preserves_64_65_and_66_total_calls() {
+    use std::io::Read;
+
+    let dir = tmpdir("if-nesting-boundary-4435");
+    for depth in [64, 65, 66] {
+        for (terminal, start, finish) in [("1", "1", "1"), ("B1", "7", "19")] {
+            let formula = format!("={}{}{}", "IF(TRUE,".repeat(depth), terminal, ",0)".repeat(depth));
+            let initial = dir.join(format!("if-{depth}-{terminal}.xlsx"));
+            let resaved = dir.join(format!("if-{depth}-{terminal}-resaved.xlsx"));
+            let put_value = format!(r#"cell.set={{"cell":"B1","input":"{start}"}}"#);
+            let put_formula = format!(r#"cell.set={{"cell":"A1","input":"{formula}"}}"#);
+            let initial_path = initial.to_str().unwrap();
+            let resaved_path = resaved.to_str().unwrap();
+            let mut args = vec!["run"];
+            if terminal == "B1" {
+                args.extend(["--cmd", &put_value]);
+            }
+            args.extend(["--cmd", &put_formula, "--out", initial_path, "--print", "A1", "--quiet"]);
+            assert_eq!(ok(&args).trim(), start, "entry with {depth} calls and leaf {terminal}");
+
+            let inspect = |path: &std::path::Path, numeric: &str| {
+                let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+                let mut sheet = String::new();
+                archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut sheet).unwrap();
+                assert!(
+                    sheet.contains(&format!("<f>{}</f><v>{numeric}</v>", &formula[1..])),
+                    "{path:?} did not save the exact formula and cached value"
+                );
+            };
+            inspect(&initial, start);
+            assert_eq!(ok(&["cat", initial_path, "--range", "A1"]).trim(), start);
+            assert_eq!(ok(&["cat", initial_path, "--range", "A1", "--formulas"]).trim(), formula);
+
+            let change = format!(r#"cell.set={{"cell":"B1","input":"{finish}"}}"#);
+            let mut args = vec!["run", "--in", initial_path];
+            if terminal == "B1" {
+                args.extend(["--cmd", &change]);
+                let mut automatic = args.clone();
+                automatic.extend(["--print", "A1", "--quiet"]);
+                assert_eq!(ok(&automatic).trim(), finish, "automatic recalculation after changing B1");
+            }
+            args.extend(["--cmd", "formulas.calculateNow", "--out", resaved_path, "--print", "A1", "--quiet"]);
+            assert_eq!(ok(&args).trim(), finish, "recalculation with {depth} calls and leaf {terminal}");
+            inspect(&resaved, finish);
+            assert_eq!(ok(&["cat", resaved_path, "--range", "A1", "--formulas"]).trim(), formula);
+        }
+    }
+}
