@@ -923,7 +923,7 @@ pub(crate) mod tests {
             assert_eq!(wb.sheet(0).unwrap().value(at("C4")), Value::Number(4100.0));
             assert_eq!(wb.sheet(1).unwrap().value(at("D1")), Value::Number(4099.0));
 
-            let near = [(0, at("C1")), (0, at("C2"))];
+            let near = [(0, at("B1")), (0, at("C1")), (0, at("C2"))];
             let mut all = near.to_vec();
             all.extend([(0, at("C3")), (0, at("C4")), (1, at("D1"))]);
             let small = trace(|| {
