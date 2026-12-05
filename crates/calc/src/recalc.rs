@@ -887,6 +887,97 @@ pub(crate) mod tests {
 
     use super::{Calc, HashMap, Host, Intervals, Key, PassHost, index_spills};
 
+    #[test]
+    fn changed_spill_single_cell_index_visits_scale_with_unrelated_references() {
+        use super::graph::SPILL_POINT_VISITS;
+
+        fn trace(action: impl FnOnce()) -> Vec<(u64, usize)> {
+            SPILL_POINT_VISITS.with_borrow_mut(|trace| *trace = Some(Vec::new()));
+            action();
+            SPILL_POINT_VISITS.with_borrow_mut(|trace| trace.take().unwrap())
+        }
+
+        fn witness(noise_per_sheet: [u32; 2]) -> Vec<Vec<(u64, usize)>> {
+            let at = |text| CellRef::parse(text).unwrap();
+            let mut wb = Workbook::new();
+            wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Other")));
+            {
+                let sheet = wb.sheet_mut(0).unwrap();
+                sheet.set_value(at("H1"), Value::Number(4097.0));
+                sheet.set_value(at("H2"), Value::Number(1.0));
+                for (cell, formula) in [("B1", "=SEQUENCE(H1)+H2"), ("C1", "=B2+1"), ("C2", "=B4096+1"), ("C3", "=B4097+1"), ("C4", "=C3+1")] {
+                    sheet.cells.set(at(cell), Cell::formula(Formula::new(formula)));
+                }
+            }
+            wb.sheet_mut(1).unwrap().cells.set(at("D1"), Cell::formula(Formula::new("=Sheet1!B4097+1")));
+            for (sheet, noise) in noise_per_sheet.into_iter().enumerate() {
+                let sh = wb.sheet_mut(sheet).unwrap();
+                for row in 0..noise {
+                    sh.set_value(CellRef::new(row, 9), Value::Number(2.0));
+                    sh.cells.set(CellRef::new(row, 10), Cell::formula(Formula::new(format!("=J{}*2", row + 1))));
+                }
+            }
+            let mut calc = Calc::new();
+            calc.recalc_all(&mut wb);
+            assert_eq!(wb.sheet(0).unwrap().value(at("C3")), Value::Number(4099.0));
+            assert_eq!(wb.sheet(0).unwrap().value(at("C4")), Value::Number(4100.0));
+            assert_eq!(wb.sheet(1).unwrap().value(at("D1")), Value::Number(4099.0));
+
+            let near = [(0, at("C1")), (0, at("C2"))];
+            let mut all = near.to_vec();
+            all.extend([(0, at("C3")), (0, at("C4")), (1, at("D1"))]);
+            let small = trace(|| {
+                let area = RangeRef::new(at("B1"), at("B4096"));
+                let mut closure = calc.dirty_closure(&wb, &[], &[(0, area)]);
+                closure.sort_unstable();
+                assert_eq!(closure, near);
+            });
+            assert_eq!(small, [(4096, 4096)]);
+            let large = trace(|| {
+                let area = RangeRef::new(at("B1"), at("B4097"));
+                let mut closure = calc.dirty_closure(&wb, &[], &[(0, area)]);
+                closure.sort_unstable();
+                assert_eq!(closure, all);
+            });
+            assert_eq!(large.len(), 1);
+            assert_eq!(large[0].0, 4097);
+
+            let edit = trace(|| {
+                wb.sheet_mut(0).unwrap().set_value(at("H2"), Value::Number(2.0));
+                calc.cells_changed(&mut wb, &[(0, at("H2"))]);
+            });
+            assert_eq!(wb.sheet(0).unwrap().value(at("B4097")), Value::Number(4099.0));
+            assert_eq!(wb.sheet(0).unwrap().value(at("C3")), Value::Number(4100.0));
+            assert_eq!(wb.sheet(0).unwrap().value(at("C4")), Value::Number(4101.0));
+            assert_eq!(wb.sheet(1).unwrap().value(at("D1")), Value::Number(4100.0));
+            assert!(edit.iter().any(|&(cells, _)| cells == 4097));
+
+            let shrink = trace(|| {
+                wb.sheet_mut(0).unwrap().set_value(at("H1"), Value::Number(4096.0));
+                calc.cells_changed(&mut wb, &[(0, at("H1"))]);
+            });
+            assert_eq!(wb.sheet(0).unwrap().value(at("B4097")), Value::Empty);
+            assert_eq!(wb.sheet(0).unwrap().value(at("C3")), Value::Number(1.0));
+            assert_eq!(wb.sheet(0).unwrap().value(at("C4")), Value::Number(2.0));
+            assert_eq!(wb.sheet(1).unwrap().value(at("D1")), Value::Number(1.0));
+
+            let remove = trace(|| {
+                wb.sheet_mut(0).unwrap().remove_cell(at("B1"));
+                calc.cells_changed(&mut wb, &[(0, at("B1"))]);
+            });
+            assert_eq!(wb.sheet(0).unwrap().value(at("B4096")), Value::Empty);
+            assert_eq!(wb.sheet(0).unwrap().value(at("C1")), Value::Number(1.0));
+            assert_eq!(wb.sheet(0).unwrap().value(at("C2")), Value::Number(1.0));
+            assert_eq!(remove, [(4096, 4096)]);
+            vec![small, large, edit, shrink, remove]
+        }
+
+        let base = witness([0, 0]);
+        let same_sheet = witness([10_000, 0]);
+        let noisy = witness([10_000, 10_000]);
+        assert_eq!(noisy[1], base[1], "unrelated cells inflated the scan; base {base:?}, same sheet {same_sheet:?}, both sheets {noisy:?}");
+    }
+
     /// xorshift64 for repeatable pseudo-random cases.
     fn rng(state: &mut u64) -> u64 {
         *state ^= *state << 13;

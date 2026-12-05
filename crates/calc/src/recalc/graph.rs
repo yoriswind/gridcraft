@@ -34,6 +34,12 @@ pub(super) type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxH
 
 pub type Key = (usize, CellRef);
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static SPILL_POINT_VISITS: std::cell::RefCell<Option<Vec<(u64, usize)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Node {
     pub(super) areas: Vec<Area>,
@@ -385,19 +391,35 @@ impl Graph {
 
     /// Formulas that read any cell of `range` (a formula can be listed more than once).
     pub fn dependents_of_range(&self, sheet: usize, range: RangeRef, out: &mut Vec<Key>) {
+        #[cfg(test)]
+        let mut visits = 0;
         if range.count() <= 4096 {
             for c in range.iter() {
+                #[cfg(test)]
+                {
+                    visits += 1;
+                }
                 if let Some(v) = self.cell_deps.get(&(sheet, c)) {
                     out.extend(v.iter().copied());
                 }
             }
         } else {
             for ((s, c), v) in &self.cell_deps {
+                #[cfg(test)]
+                {
+                    visits += 1;
+                }
                 if *s == sheet && range.contains(*c) {
                     out.extend(v.iter().copied());
                 }
             }
         }
+        #[cfg(test)]
+        SPILL_POINT_VISITS.with_borrow_mut(|trace| {
+            if let Some(trace) = trace {
+                trace.push((range.count(), visits));
+            }
+        });
         let (r0, r1) = (range.start.row, range.end.row);
         if (range.width() as usize) <= self.col_deps.len() {
             for col in range.start.col..=range.end.col {
