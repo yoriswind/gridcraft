@@ -937,3 +937,96 @@ fn find_and_replace_within_the_selection() {
     let all = s.execute("edit.find", json!({"what": "pear", "all": true})).unwrap();
     assert_eq!(all["count"], 3, "A1, A3 and A4 on the whole sheet");
 }
+
+fn legacy_array_clipboard_session() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A3", "values": [[10], [20], [30]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "H2:H3", "values": [[111], [222]]})).unwrap();
+    s
+}
+
+fn enter_legacy_array_and_total(s: &mut Session) {
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"input": "=A1:A3*2", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SUM(C1:C3)"})).unwrap();
+}
+
+fn assert_legacy_array_cut_did_not_change_data(s: &Session) {
+    let workbook = &s.doc().unwrap().wb;
+    let live = workbook.sheet(0).unwrap();
+    let at = |address| CellRef::parse(address).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(workbook).unwrap()).unwrap();
+    let restored = reopened.sheet(0).unwrap();
+    for sheet in [live, restored] {
+        for (address, value) in [("C1", 20.0), ("C2", 40.0), ("C3", 60.0), ("F1", 120.0), ("H2", 111.0), ("H3", 222.0)] {
+            assert_eq!(sheet.value(at(address)), Value::Number(value), "{address}");
+        }
+        assert_eq!(sheet.value(at("H1")), Value::Empty);
+        let formula = sheet.cell(at("C1")).unwrap().formula.as_ref().unwrap();
+        assert_eq!(formula.array, Some(RangeRef::new(at("C1"), at("C3"))));
+        assert_eq!(sheet.cell(at("F1")).unwrap().formula.as_ref().unwrap().text, "SUM(C1:C3)");
+    }
+}
+
+#[test]
+fn partial_legacy_array_cut_is_refused_without_replacing_the_clipboard() {
+    let mut s = legacy_array_clipboard_session();
+    enter_legacy_array_and_total(&mut s);
+    s.execute("edit.copy", json!({"range": "H2"})).unwrap();
+    let undo = s.doc().unwrap().undo.len();
+    for range in ["C1", "C2", "C1:C2"] {
+        s.execute("selection.set", json!({"range": range})).unwrap();
+        let error = s.execute("edit.cut", json!({})).expect_err("cut must reject any partial legacy array before marking the clipboard");
+        assert!(error.to_string().contains("You can't change part of an array."));
+        let clip = s.clipboard.as_ref().unwrap();
+        assert_eq!(clip.range, RangeRef::cell(CellRef::parse("H2").unwrap()));
+        assert!(!clip.cut);
+        assert_eq!(s.doc().unwrap().undo.len(), undo);
+    }
+    assert_legacy_array_cut_did_not_change_data(&s);
+}
+
+#[test]
+fn pending_cut_rechecks_a_new_legacy_array_before_paste() {
+    let mut s = legacy_array_clipboard_session();
+    s.execute("cell.set", json!({"cell": "C1", "input": "20"})).unwrap();
+    s.execute("selection.set", json!({"range": "C1"})).unwrap();
+    s.execute("edit.cut", json!({})).unwrap();
+    enter_legacy_array_and_total(&mut s);
+    s.execute("selection.set", json!({"range": "H1"})).unwrap();
+    let undo = s.doc().unwrap().undo.len();
+    let error = s.execute("edit.paste", json!({})).expect_err("paste must recheck the live cut source before clearing cells");
+    assert!(error.to_string().contains("You can't change part of an array."));
+    assert_eq!(s.doc().unwrap().selection.a1(), "H1");
+    assert!(s.clipboard.as_ref().unwrap().cut);
+    assert_eq!(s.doc().unwrap().undo.len(), undo);
+    assert_legacy_array_cut_did_not_change_data(&s);
+}
+
+#[test]
+fn full_legacy_array_and_ordinary_cut_preserve_values_and_retarget_references() {
+    let mut s = legacy_array_clipboard_session();
+    enter_legacy_array_and_total(&mut s);
+    for (from, to) in [("C1:C3", "J1"), ("H2", "L1")] {
+        s.execute("selection.set", json!({"range": from})).unwrap();
+        s.execute("edit.cut", json!({})).unwrap();
+        s.execute("selection.set", json!({"range": to})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+    }
+    let at = |address| CellRef::parse(address).unwrap();
+    let workbook = &s.doc().unwrap().wb;
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(workbook).unwrap()).unwrap();
+    for sheet in [workbook.sheet(0).unwrap(), reopened.sheet(0).unwrap()] {
+        for address in ["C1", "C2", "C3", "H2"] {
+            assert_eq!(sheet.value(at(address)), Value::Empty, "{address}");
+        }
+        for (address, value) in [("J1", 20.0), ("J2", 40.0), ("J3", 60.0), ("F1", 120.0), ("L1", 111.0), ("H3", 222.0)] {
+            assert_eq!(sheet.value(at(address)), Value::Number(value), "{address}");
+        }
+        let moved = sheet.cell(at("J1")).unwrap().formula.as_ref().unwrap();
+        assert_eq!(moved.array, Some(RangeRef::new(at("J1"), at("J3"))));
+        assert_eq!(moved.text, "A1:A3*2");
+        assert_eq!(sheet.cell(at("F1")).unwrap().formula.as_ref().unwrap().text, "SUM(J1:J3)");
+    }
+}
