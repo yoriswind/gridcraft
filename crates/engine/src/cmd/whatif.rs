@@ -376,6 +376,9 @@ fn data_table(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(EngineError::Other("Input cell reference is not valid.".into()));
         }
     }
+    if row_in.is_some() && row_in == col_in {
+        return Err(EngineError::Other("Row and column input cells must be different.".into()));
+    }
     let d = s.doc()?;
     let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
     let (r0, c0) = (r.start.row, r.start.col);

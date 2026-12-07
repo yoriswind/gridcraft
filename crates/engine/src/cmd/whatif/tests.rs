@@ -169,6 +169,48 @@ fn data_tables() {
 }
 
 #[test]
+fn two_variable_data_table_refuses_repeated_input_without_changing_cells_or_history() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10, 20]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C3", "values": [["=$A$1+10*$B$1", 1, 2], [3, 777, 888], [4, 999, 111]]})).unwrap();
+    let range = json!({"range": "A1:E5", "formulas": true});
+    let before = s.execute("sheet.read", range.clone()).unwrap();
+    let history = s.execute("history.list", json!({})).unwrap();
+    for (row, col, message) in [
+        ("A1", "A1", "Row and column input cells must be different."),
+        ("B1", "B1", "Row and column input cells must be different."),
+        ("A1", "Sheet1!$A$1", "Row and column input cells must be different."),
+        ("D4", "B1", "Input cell reference is not valid."),
+    ] {
+        let err = s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": row, "columnInput": col})).unwrap_err();
+        assert_eq!(err.to_string(), message);
+        assert_eq!(s.execute("sheet.read", range.clone()).unwrap(), before);
+        assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+    }
+    let out = s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": "A1", "columnInput": "B1"})).unwrap();
+    assert_eq!(out["mode"], "twoVariable");
+    let body = s.execute("sheet.read", json!({"range": "D4:E5"})).unwrap();
+    assert_eq!(body["values"], json!([[31.0, 32.0], [41.0, 42.0]]));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("sheet.read", range).unwrap(), before);
+}
+
+#[test]
+fn two_variable_data_table_accepts_the_same_address_on_different_sheets() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Inputs"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "20"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("range.setValues", json!({"range": "C3", "values": [["=$A$1+10*Inputs!$A$1", 1, 2], [3, 777, 888], [4, 999, 111]]})).unwrap();
+    let out = s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": "Sheet1!A1", "columnInput": "Inputs!A1"})).unwrap();
+    assert_eq!(out["mode"], "twoVariable");
+    let body = s.execute("sheet.read", json!({"range": "D4:E5"})).unwrap();
+    assert_eq!(body["values"], json!([[31.0, 32.0], [41.0, 42.0]]));
+    assert_eq!((n(&s, "Sheet1!A1"), n(&s, "Inputs!A1")), (10.0, 20.0));
+}
+
+#[test]
 fn advanced_filter_in_place_and_copy() {
     let mut s = s();
     s.execute(
