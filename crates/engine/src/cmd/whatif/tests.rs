@@ -299,6 +299,60 @@ fn consolidate_by_position_and_label() {
 }
 
 #[test]
+fn consolidate_leaves_text_only_numeric_results_blank_through_xlsx_reopen() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10, "text", 0]]})).unwrap();
+    let cases = [
+        ("average", 2, 10.0, None, 0.0),
+        ("sum", 3, 10.0, None, 0.0),
+        ("countNums", 4, 1.0, None, 1.0),
+        ("countnums", 5, 1.0, None, 1.0),
+        ("count", 6, 1.0, Some(1.0), 1.0),
+    ];
+    for (function, row, _, _, _) in cases {
+        let result = s.execute("data.consolidate", json!({"sources": ["A1:D1"], "destination": format!("F{row}"), "function": function})).unwrap();
+        assert_eq!(result["range"], json!(format!("F{row}:I{row}")), "{function}");
+    }
+
+    s.execute("cell.set", json!({"cell": "A8", "input": "=NA()"})).unwrap();
+    s.execute("data.consolidate", json!({"sources": ["A8"], "destination": "F8", "function": "countNums"})).unwrap();
+
+    let assert_results = |book: &Session| {
+        for (function, row, number, text_count, zero) in cases {
+            assert_eq!(v(book, &format!("F{row}")), Value::Number(number), "{function}: numeric input");
+            assert_eq!(v(book, &format!("G{row}")), text_count.map_or(Value::Empty, Value::Number), "{function}: text input");
+            assert_eq!(v(book, &format!("H{row}")), Value::Number(zero), "{function}: zero input");
+            assert_eq!(v(book, &format!("I{row}")), Value::Empty, "{function}: blank input");
+        }
+        assert_eq!(v(book, "A8"), Value::Error(gridcraft_core::CellError::NA));
+        assert_eq!(v(book, "F8"), Value::Number(0.0), "an error is not a number or a blank");
+    };
+
+    assert_results(&s);
+    let bytes = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "consolidated.xlsx", "base64": bytes["base64"]})).unwrap();
+    assert_results(&reopened);
+}
+
+#[test]
+fn consolidate_keeps_axis_labels_when_a_numeric_result_is_blank() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["", "Numbers", "Names", "Zeros"], ["North", 10, "text", 0]]})).unwrap();
+    let result = s
+        .execute("data.consolidate", json!({"sources": ["A1:D2"], "destination": "F1", "topRow": true, "leftColumn": true, "function": "sum"}))
+        .unwrap();
+    assert_eq!(result["range"], "F1:I2");
+    assert_eq!(v(&s, "G1"), Value::text("Numbers"));
+    assert_eq!(v(&s, "H1"), Value::text("Names"));
+    assert_eq!(v(&s, "I1"), Value::text("Zeros"));
+    assert_eq!(v(&s, "F2"), Value::text("North"));
+    assert_eq!(v(&s, "G2"), Value::Number(10.0));
+    assert_eq!(v(&s, "H2"), Value::Empty);
+    assert_eq!(v(&s, "I2"), Value::Number(0.0));
+}
+
+#[test]
 fn advanced_filter_refuses_a_list_times_criteria_product_over_the_work_limit() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["A"]]})).unwrap();

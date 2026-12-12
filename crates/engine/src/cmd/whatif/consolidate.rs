@@ -85,6 +85,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     if !["sum", "count", "countNums", "countnums", "average", "max", "min", "product"].contains(&func.as_str()) {
         return Err(bad(CMD, format!("unknown function `{func}`")));
     }
+    let skip_text = matches!(func.as_str(), "sum" | "countNums" | "countnums" | "average");
     let top = bool_param(p, "topRow").unwrap_or(false);
     let left = bool_param(p, "leftColumn").unwrap_or(false);
     let d = s.doc()?;
@@ -165,7 +166,12 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             };
             let ri = index_of(&mut row_keys, &mut row_index, k);
             for (col, ci) in &cols {
-                aggs.entry((ri, *ci)).or_default().add(&sh.value(CellRef::new(row, *col)));
+                let value = sh.value(CellRef::new(row, *col));
+                // The axes still include this position, even when every contribution is text.
+                if skip_text && matches!(value, Value::Text(_)) {
+                    continue;
+                }
+                aggs.entry((ri, *ci)).or_default().add(&value);
             }
         }
     }
