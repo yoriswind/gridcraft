@@ -1,6 +1,6 @@
-use super::{
-    Cell, CellRef, EngineError, HashMap, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, edit, json, parse_range, str_param,
-};
+use super::{Cell, CellRef, EngineError, HashMap, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, json, parse_range, str_param};
+use crate::cmd::edit_with_validation;
+use gridcraft_model::Workbook;
 
 // ---------------------------------------------------------------- consolidate
 
@@ -208,7 +208,9 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     );
     let output = RangeRef::new(dest, end);
     let sh = d.wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
-    if !sh.spill_ranges.is_empty() && cells[first_result..].iter().any(|(_, value)| value.is_empty()) {
+    let results = &cells[first_result..];
+    let has_blank = results.iter().any(|(_, value)| value.is_empty());
+    if has_blank && !sh.spill_ranges.is_empty() {
         let first = cells[first_result].0;
         let results = RangeRef::new(first, end);
         for (anchor, spill) in &sh.spill_ranges {
@@ -228,18 +230,33 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     }
-    edit(s, |cx| {
-        for (c, v) in cells {
-            let sh = cx.sheet_mut(dsi)?;
-            let style = sh.style_id(c);
-            if v.is_empty() && style == StyleId::DEFAULT {
-                sh.remove_cell(c);
-            } else {
-                sh.set_cell(c, Cell { value: v, formula: None, style, py: None });
+    // A numeric result can also grow a spill into a planned blank during recalculation.
+    let validate = has_blank.then_some(|wb: &Workbook| {
+        let sh = wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
+        for (c, value) in results {
+            if value.is_empty() && sh.spill.get(c).is_some_and(|v| !v.is_empty()) {
+                return Err(bad(CMD, format!("recalculation spilled into the blank result at {}", c.a1())));
             }
-            cx.touch(dsi, c);
         }
         Ok(())
-    })?;
+    });
+    edit_with_validation(
+        s,
+        |cx| {
+            for (c, v) in &cells {
+                let c = *c;
+                let sh = cx.sheet_mut(dsi)?;
+                let style = sh.style_id(c);
+                if v.is_empty() && style == StyleId::DEFAULT {
+                    sh.remove_cell(c);
+                } else {
+                    sh.set_cell(c, Cell { value: v.clone(), formula: None, style, py: None });
+                }
+                cx.touch(dsi, c);
+            }
+            Ok(())
+        },
+        validate,
+    )?;
     Ok(json!({"range": output.a1(), "rows": row_keys.len(), "columns": col_keys.len()}))
 }

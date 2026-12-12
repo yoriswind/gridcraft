@@ -384,6 +384,67 @@ fn consolidate_refuses_blank_spill_outputs_before_writing_any_cells() {
 }
 
 #[test]
+fn consolidate_refuses_a_spill_that_grows_during_recalc_atomically() {
+    // The formula-backed size also checks that rejecting the replacement preserves its graph edge.
+    for size in ["2", "=C3"] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "C3", "input": "2"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B3", "input": size})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(B3,1)"})).unwrap();
+        s.execute("range.setValues", json!({"range": "D1", "values": [["text", 3]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(A1:A3)"})).unwrap();
+        s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(v(&s, "A3"), Value::Empty);
+        assert_eq!(n(&s, "A2"), 2.0);
+        assert_eq!(n(&s, "G1"), 3.0);
+
+        let d = s.doc_mut().unwrap();
+        d.touched = Some(Vec::new());
+        d.edits = Some(Vec::new());
+        let wb = d.wb.clone();
+        let before = (d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells);
+        assert_eq!(before.2, 1);
+        let events = (s.journal.len(), s.ui_requests.len());
+
+        let error = s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A3", "function": "sum"})).unwrap_err();
+        assert!(error.to_string().contains("recalculation spilled into the blank result at A3"), "{error}");
+        let d = s.doc().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
+        assert_eq!((d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells), before);
+        assert!(d.touched.as_ref().unwrap().is_empty());
+        assert!(d.edits.as_ref().unwrap().is_empty());
+        assert_eq!((s.journal.len(), s.ui_requests.len()), events);
+        assert_eq!(v(&s, "A3"), Value::Empty);
+        assert_eq!(n(&s, "B3"), 2.0);
+        assert_eq!(n(&s, "G1"), 3.0);
+
+        let precedent = if size == "=C3" { "C3" } else { "B3" };
+        s.execute("cell.set", json!({"cell": precedent, "input": "3"})).unwrap();
+        assert_eq!(n(&s, "B3"), 3.0);
+        assert_eq!(n(&s, "A3"), 3.0);
+        assert_eq!(n(&s, "G1"), 6.0);
+        assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["spilledFrom"], "A1");
+    }
+}
+
+#[test]
+fn consolidate_allows_blank_output_next_to_a_constant_spill() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(2,1)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["text", 3]]})).unwrap();
+    s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A3", "function": "sum"})).unwrap();
+    assert_eq!(n(&s, "A2"), 2.0);
+    assert_eq!(v(&s, "A3"), Value::Empty);
+    assert_eq!(n(&s, "B3"), 3.0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "B3"), Value::Empty);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "A3"), Value::Empty);
+    assert_eq!(n(&s, "B3"), 3.0);
+}
+
+#[test]
 fn consolidate_can_replace_the_spill_anchor_and_undo_the_write() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(1,2)"})).unwrap();
