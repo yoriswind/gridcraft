@@ -780,3 +780,55 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+#[test]
+fn subtotal_refuses_table_sources_and_still_groups_plain_ranges() {
+    let values = json!([["Area", "Count"], ["Pine", 8], ["Pine", 12], ["Ash", 30]]);
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true, "name": "Source"})).unwrap();
+    let formula = "=SUM(Source[Count])";
+    s.execute("cell.set", json!({"cell": "H1", "input": formula})).unwrap();
+    s.execute("data.outlineSettings", json!({"summaryBelow": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "H2", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let source = json!({"range": "A1:B7"});
+    let before = s.execute("sheet.read", source.clone()).unwrap()["values"].clone();
+    let d = s.doc().unwrap();
+    let (undo, redo) = (d.undo.len(), d.redo.len());
+    assert!(redo > 0);
+    let rows = d.wb.active().unwrap().rows.clone();
+    let explicit = json!({"range": "A1:B4", "groupBy": "A", "columns": ["B"]});
+    let implicit = json!({"groupBy": "A", "columns": ["B"]});
+    for (cell, params) in [("H1", explicit.clone()), ("B2", implicit)] {
+        s.execute("selection.set", json!({"cell": cell})).unwrap();
+        let error = s.execute("data.subtotal", params).unwrap_err();
+        assert!(error.to_string().contains("Convert to Range"), "{error}");
+        assert_eq!(s.execute("sheet.read", source.clone()).unwrap()["values"], before);
+        let total = s.execute("cell.get", json!({"cell": "H1"})).unwrap();
+        assert_eq!(total["formula"], formula);
+        assert_eq!(total["value"].as_f64(), Some(50.0));
+
+        let d = s.doc().unwrap();
+        assert_eq!((d.undo.len(), d.redo.len()), (undo, redo));
+        let sh = d.wb.active().unwrap();
+        assert_eq!(sh.tables.len(), 1);
+        assert_eq!(sh.tables[0].name, "Source");
+        assert_eq!(sh.tables[0].range.a1(), "A1:B4");
+        assert!(!sh.summary_below);
+        assert_eq!(sh.rows, rows);
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "H2"})).unwrap()["value"], "redo marker");
+
+    let mut ordinary = Session::new();
+    ordinary.new_workbook();
+    ordinary.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    assert_eq!(ordinary.execute("data.subtotal", explicit).unwrap()["groups"], json!(2));
+    for (cell, expected) in [("B4", 20.0), ("B6", 30.0), ("B7", 50.0)] {
+        let total = ordinary.execute("cell.get", json!({"cell": cell})).unwrap();
+        assert_eq!(total["value"].as_f64(), Some(expected), "{cell}");
+    }
+}
