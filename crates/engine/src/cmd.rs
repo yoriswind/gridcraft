@@ -471,7 +471,7 @@ fn commit_with_validation<R>(
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
-    let mut staged_calc = validate.as_ref().map(|_| d.calc.clone());
+    let mut staged_calc = validate.as_ref().map(|_| d.calc.stage_edit());
     let calc = staged_calc.as_mut().unwrap_or(&mut d.calc);
     if structural || recalc_all {
         calc.recalc_all(&mut wb);
@@ -522,7 +522,8 @@ fn commit_with_validation<R>(
     if let Some(log) = d.edits.as_mut() {
         log.extend(edits);
     }
-    if let Some(calc) = staged_calc {
+    if let Some(mut calc) = staged_calc {
+        calc.publish_staged_pivot_lookups(&mut wb);
         d.calc = calc;
     }
     d.wb = std::sync::Arc::new(wb);

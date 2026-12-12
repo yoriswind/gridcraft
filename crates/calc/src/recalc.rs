@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{CalcMode, Workbook};
+use gridcraft_model::{CalcMode, PivotLookup, Workbook};
 
 use crate::eval::{Evaluator, Host, precedents, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
@@ -38,6 +38,8 @@ pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
 
+type PivotLookups = BTreeMap<(usize, usize), PivotLookup>;
+
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
 pub struct Calc {
@@ -55,6 +57,8 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// Lazy report indices populated while checking an edit, keyed by sheet and pivot slot.
+    staged_pivot_lookups: Option<PivotLookups>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -163,6 +167,7 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            staged_pivot_lookups: None,
         }
     }
 }
@@ -325,6 +330,26 @@ impl Calc {
     fn unblock_candidates(&self, wb: &Workbook, sheet: usize, end: CellRef) -> Vec<Key> {
         let cells = self.spill_errors_in(wb, sheet, (0, end.row), (0, end.col));
         cells.into_iter().filter(|c| self.graph.nodes.contains_key(&(sheet, *c))).map(|c| (sheet, c)).collect()
+    }
+
+    /// Copy calculation state for an edit that may be rejected after recalculation.
+    pub fn stage_edit(&self) -> Self {
+        let mut staged = self.clone();
+        staged.staged_pivot_lookups = Some(PivotLookups::new());
+        staged
+    }
+
+    /// Publish the indices calculated for an accepted workbook, leaving its predecessor untouched.
+    pub fn publish_staged_pivot_lookups(&mut self, wb: &mut Workbook) {
+        if let Some(lookups) = self.staged_pivot_lookups.take() {
+            for ((sheet, pivot), lookup) in lookups {
+                if lookup.cells().is_some()
+                    && let Some(pt) = wb.sheet_mut(sheet).and_then(|sh| sh.pivots.get_mut(pivot))
+                {
+                    pt.data_index = lookup;
+                }
+            }
+        }
     }
 
     /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
@@ -597,6 +622,7 @@ impl Calc {
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 host.standing = Some(&self.standing);
+                host.pivot_lookups = self.staged_pivot_lookups.as_mut();
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
                     host.calculate(*k);

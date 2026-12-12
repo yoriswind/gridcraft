@@ -408,7 +408,7 @@ fn consolidate_refuses_a_spill_that_grows_during_recalc_atomically() {
         let events = (s.journal.len(), s.ui_requests.len());
 
         let error = s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A3", "function": "sum"})).unwrap_err();
-        assert!(error.to_string().contains("recalculation spilled into the blank result at A3"), "{error}");
+        assert!(error.to_string().contains("intended blank result at A3"), "{error}");
         let d = s.doc().unwrap();
         assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
         assert_eq!((d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells), before);
@@ -442,6 +442,103 @@ fn consolidate_allows_blank_output_next_to_a_constant_spill() {
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(v(&s, "A3"), Value::Empty);
     assert_eq!(n(&s, "B3"), 3.0);
+}
+
+#[test]
+fn consolidate_keeps_xlsx_pivot_lookup_private_until_commit() {
+    use gridcraft_core::CellError;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "M1", "values": [["Key", "Sales"], [0, 10], [2, 20]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "M1:N3", "destination": "D1", "rows": ["Key"], "values": ["Sales"]})).unwrap();
+    assert_eq!(n(&s, "D2"), 0.0);
+    assert_eq!(n(&s, "E2"), 10.0);
+    s.execute("cell.set", json!({"cell": "D2", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G2", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SEQUENCE(G2,1)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "J1", "input": r#"=GETPIVOTDATA("Sales",$D$1,"Key",0)+0*$G$2"#})).unwrap();
+    s.execute("range.setValues", json!({"range": "A5", "values": [[0, 10, "text", 0, 10, "text", 3], [0, 10, "text", 0, 10, "text", 1]]})).unwrap();
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    s.add_document(crate::DocState::new(wb, None, "Reopened".into(), crate::Trust::FromFile));
+
+    let original = s.doc().unwrap().wb.clone();
+    assert!(original.active().unwrap().pivots[0].data_index.cells().is_none());
+    assert_eq!(n(&s, "D2"), 1.0);
+    assert_eq!(v(&s, "F2"), Value::Empty);
+    assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));
+    let error = s.execute("data.consolidate", json!({"sources": ["A5:G5"], "destination": "A2", "function": "sum"})).unwrap_err();
+    assert!(error.to_string().contains("intended blank result at F2"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &original));
+    assert!(original.active().unwrap().pivots[0].data_index.cells().is_none());
+    assert_eq!(n(&s, "D2"), 1.0);
+    assert_eq!(n(&s, "G2"), 1.0);
+    assert_eq!(v(&s, "F2"), Value::Empty);
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));
+    let before_repair = s.doc().unwrap().wb.clone();
+    assert!(before_repair.active().unwrap().pivots[0].data_index.cells().is_none());
+
+    s.execute("data.consolidate", json!({"sources": ["A6:G6"], "destination": "A2", "function": "sum"})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.wb.active().unwrap().pivots[0].data_index.cells().is_some());
+    assert!(before_repair.active().unwrap().pivots[0].data_index.cells().is_none());
+    assert_eq!(n(&s, "D2"), 0.0);
+    assert_eq!(n(&s, "J1"), 10.0);
+    assert_eq!(v(&s, "F2"), Value::Empty);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(n(&s, "D2"), 1.0);
+    assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(n(&s, "J1"), 10.0);
+}
+
+#[test]
+fn consolidate_refuses_a_blank_that_table_headers_would_fill() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "B1", "values": [["Amount"], [7]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:B2", "header": true, "name": "Amounts"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(Amounts[Amount])"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D10", "values": [["text", 11]]})).unwrap();
+    s.execute("data.consolidate", json!({"sources": ["D10:E10"], "destination": "D12", "function": "sum"})).unwrap();
+    assert_eq!(v(&s, "D12"), Value::Empty);
+    assert_eq!(n(&s, "E12"), 11.0);
+    s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(n(&s, "G1"), 7.0);
+
+    let d = s.doc_mut().unwrap();
+    d.touched = Some(Vec::new());
+    d.edits = Some(Vec::new());
+    let wb = d.wb.clone();
+    let selection = d.selection.clone();
+    let history = (d.revision, d.undo.len(), d.redo.len());
+    assert_eq!(history.2, 1);
+    let events = (s.journal.len(), s.ui_requests.len());
+    let error = s.execute("data.consolidate", json!({"sources": ["D10:E10"], "destination": "B1", "function": "sum"})).unwrap_err();
+    assert!(error.to_string().contains("intended blank result at B1"), "{error}");
+    let d = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
+    assert_eq!((d.revision, d.undo.len(), d.redo.len()), history);
+    assert_eq!(d.selection, selection);
+    assert!(d.touched.as_ref().unwrap().is_empty());
+    assert!(d.edits.as_ref().unwrap().is_empty());
+    assert_eq!((s.journal.len(), s.ui_requests.len()), events);
+    assert_eq!(d.wb.active().unwrap().tables[0].columns[0].name, "Amount");
+    assert_eq!(v(&s, "B1"), Value::text("Amount"));
+    assert_eq!(v(&s, "C1"), Value::Empty);
+    assert_eq!(n(&s, "G1"), 7.0);
+    assert_eq!(s.execute("cell.get", json!({"cell": "G1"})).unwrap()["formula"], "=SUM(Amounts[Amount])");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "H1"), Value::text("redo marker"));
+
+    s.execute("data.consolidate", json!({"sources": ["E10"], "destination": "B1", "function": "sum"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("11"));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].columns[0].name, "11");
+    assert_eq!(n(&s, "G1"), 7.0);
+    s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("Column1"));
+    assert_eq!(n(&s, "G1"), 7.0);
 }
 
 #[test]

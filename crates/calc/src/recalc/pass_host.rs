@@ -1,8 +1,9 @@
 use super::graph::{HashMap, HashSet, Key};
-use super::{Evaluator, Host, Workbook, stack_position};
+use super::{Evaluator, Host, PivotLookups, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
+use gridcraft_model::PivotLookup;
 
 /// Formulas a formula may calculate on demand one inside the other (each needing one another's
 /// value before it is done). Each level takes stack, so a chain deeper than this is suspended and
@@ -33,6 +34,7 @@ pub(super) struct PassHost<'a> {
     rng: &'a mut u64,
     /// Who held a spill before the calculation; unset: every formula did (reading order decides).
     pub(super) standing: Option<&'a super::Standing>,
+    pub(super) pivot_lookups: Option<&'a mut PivotLookups>,
     now: f64,
     cycle: bool,
     pub(super) cycles: Vec<Key>,
@@ -105,6 +107,7 @@ impl<'a> PassHost<'a> {
             used: HashMap::default(),
             rng,
             standing: None,
+            pivot_lookups: None,
             now,
             cycle: false,
             cycles: vec![],
@@ -583,6 +586,23 @@ fn fit_to_range(v: Value, range: RangeRef) -> Value {
 impl Host for PassHost<'_> {
     fn workbook(&self) -> &Workbook {
         self.wb
+    }
+    fn pivot_lookup(&mut self, sheet: usize, pivot: usize) -> Option<&PivotLookup> {
+        use std::collections::btree_map::Entry;
+
+        let Some(staged) = self.pivot_lookups.as_deref_mut() else {
+            return crate::pivotdata::lookup(self.wb, sheet, pivot);
+        };
+        let pt = self.wb.sheet(sheet)?.pivots.get(pivot)?;
+        let index = match staged.entry((sheet, pivot)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => match pt.data_index.fork_if_lazy() {
+                Some(index) => entry.insert(index),
+                None => return Some(&pt.data_index),
+            },
+        };
+        crate::pivotdata::fill_lookup(self.wb, sheet, pt, index);
+        Some(index)
     }
     fn stack_top(&self) -> Option<usize> {
         (self.depth > 1).then_some(self.stack_top)

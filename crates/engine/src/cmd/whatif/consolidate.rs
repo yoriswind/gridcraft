@@ -230,12 +230,12 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     }
-    // A numeric result can also grow a spill into a planned blank during recalculation.
+    // Table headers and newly calculated spills can both occupy a planned blank.
     let validate = has_blank.then_some(|wb: &Workbook| {
         let sh = wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
         for (c, value) in results {
-            if value.is_empty() && sh.spill.get(c).is_some_and(|v| !v.is_empty()) {
-                return Err(bad(CMD, format!("recalculation spilled into the blank result at {}", c.a1())));
+            if value.is_empty() && sh.value_ref(*c).is_some_and(|v| !v.is_empty()) {
+                return Err(bad(CMD, format!("the intended blank result at {} has a value after the edit", c.a1())));
             }
         }
         Ok(())
