@@ -59,7 +59,7 @@ fn source_with_preceding_header(wb: &Workbook, selection: &crate::Selection) -> 
     }
     let header_row = selected.start.row.checked_sub(1)?;
     let expanded = RangeRef::new(CellRef::new(header_row, selected.start.col), selected.end);
-    if expanded.count() > pv::MAX_SOURCE_CELLS || current_region(sh, selection.active) != expanded {
+    if expanded.count() > pv::MAX_SOURCE_CELLS || !crate::selection::current_region_matches(sh, selection.active, expanded) {
         return None;
     }
     let source = pv::range_text(&sh.name, expanded);

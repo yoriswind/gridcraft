@@ -125,6 +125,7 @@ fn pivot_header_inference_preserves_explicit_ranges_complete_selections_and_tabl
 fn pivot_header_inference_respects_selection_and_header_boundaries() {
     for (selection, expected_source, expected_fields) in [
         ("A2:A4", "Sheet1!$A$2:$A$4", json!(["Cedar"])),
+        ("A2:B3", "Sheet1!$A$2:$B$3", json!(["Cedar", "10"])),
         ("A3:B4", "Sheet1!$A$3:$B$4", json!(["Maple", "20"])),
         ("A1,A2:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
     ] {
