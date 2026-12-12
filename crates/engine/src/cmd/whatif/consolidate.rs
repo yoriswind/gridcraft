@@ -195,6 +195,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             cells.push((CellRef::new(out_r0 + ri as u32, dest.col), Value::text(row_label.get(k).cloned().unwrap_or_default())));
         }
     }
+    let first_result = cells.len();
     for ri in 0..row_keys.len() {
         for ci in 0..col_keys.len() {
             let v = aggs.get(&(ri, ci)).map(|a| if a.count == 0 { Value::Empty } else { a.result(&func) }).unwrap_or_default();
@@ -205,6 +206,28 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         (out_r0 + row_keys.len() as u32).saturating_sub(1).max(dest.row),
         (out_c0 + col_keys.len() as u32).saturating_sub(1).max(dest.col),
     );
+    let output = RangeRef::new(dest, end);
+    let sh = d.wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
+    if !sh.spill_ranges.is_empty() && cells[first_result..].iter().any(|(_, value)| value.is_empty()) {
+        let first = cells[first_result].0;
+        let results = RangeRef::new(first, end);
+        for (anchor, spill) in &sh.spill_ranges {
+            // With both sets of labels the top-left corner is part of the reported range but is never written.
+            if output.contains(*anchor) && !(top && left && *anchor == dest) {
+                continue;
+            }
+            // Look up the row-major result directly, visiting each spill only once.
+            if let Some(overlap) = spill.intersection(&results)
+                && overlap.iter().any(|c| {
+                    let row = (c.row - first.row) as usize;
+                    let col = (c.col - first.col) as usize;
+                    cells[first_result + row * col_keys.len() + col].1.is_empty()
+                })
+            {
+                return Err(bad(CMD, format!("cannot write a blank result into the spill from {} without replacing its anchor", anchor.a1())));
+            }
+        }
+    }
     edit(s, |cx| {
         for (c, v) in cells {
             let sh = cx.sheet_mut(dsi)?;
@@ -218,5 +241,5 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(())
     })?;
-    Ok(json!({"range": RangeRef::new(dest, end).a1(), "rows": row_keys.len(), "columns": col_keys.len()}))
+    Ok(json!({"range": output.a1(), "rows": row_keys.len(), "columns": col_keys.len()}))
 }

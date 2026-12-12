@@ -353,6 +353,84 @@ fn consolidate_keeps_axis_labels_when_a_numeric_result_is_blank() {
 }
 
 #[test]
+fn consolidate_refuses_blank_spill_outputs_before_writing_any_cells() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "=SEQUENCE(2,1)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D4", "values": [[7, "text"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A4", "input": "99"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G4", "input": "=10*B4"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let d = s.doc().unwrap();
+    let before = (d.revision, d.undo.len(), d.redo.len());
+    assert_eq!(before.2, 1);
+    for (source, destination, anchor, spill, formula) in [("D1", "B1", "A1", "B1", "=SEQUENCE(1,2)"), ("D4:E4", "A4", "B3", "B4", "=SEQUENCE(2,1)")] {
+        assert_eq!(n(&s, spill), 2.0);
+        let error = s.execute("data.consolidate", json!({"sources": [source], "destination": destination, "function": "sum"})).unwrap_err();
+        assert!(error.to_string().contains(&format!("spill from {anchor}")), "{error}");
+        assert_eq!(s.execute("cell.get", json!({"cell": anchor})).unwrap()["formula"], formula);
+        assert_eq!(s.execute("cell.get", json!({"cell": spill})).unwrap()["spilledFrom"], anchor);
+        assert_eq!(n(&s, spill), 2.0);
+        assert_eq!(n(&s, "A4"), 99.0, "the numeric result was not written");
+        assert_eq!(n(&s, "G4"), 20.0);
+        let d = s.doc().unwrap();
+        assert_eq!((d.revision, d.undo.len(), d.redo.len()), before);
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "H1"), Value::text("redo marker"));
+}
+
+#[test]
+fn consolidate_can_replace_the_spill_anchor_and_undo_the_write() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [[7, "text"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(B1)"})).unwrap();
+
+    // A numeric-only write into the spill keeps the existing behavior.
+    s.execute("data.consolidate", json!({"sources": ["D1"], "destination": "B1", "function": "sum"})).unwrap();
+    assert_eq!(n(&s, "B1"), 7.0);
+    assert_eq!(v(&s, "A1"), Value::Error(gridcraft_core::CellError::Spill));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(n(&s, "B1"), 2.0);
+    assert_eq!(n(&s, "G1"), 2.0);
+
+    s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A1", "function": "sum"})).unwrap();
+    let assert_replaced = |s: &Session| {
+        assert_eq!(n(s, "A1"), 7.0);
+        assert_eq!(v(s, "B1"), Value::Empty);
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.spill_anchor(CellRef::new(0, 1)).is_none());
+        assert_eq!(n(s, "G1"), 0.0);
+    };
+    assert_replaced(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["formula"], "=SEQUENCE(1,2)");
+    assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["spilledFrom"], "A1");
+    assert_eq!(n(&s, "B1"), 2.0);
+    assert_eq!(n(&s, "G1"), 2.0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_replaced(&s);
+}
+
+#[test]
+fn consolidate_keeps_the_spill_anchor_in_the_unwritten_label_corner() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(2,2)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["", "Value"], ["Item", "text"]]})).unwrap();
+    let error = s
+        .execute("data.consolidate", json!({"sources": ["D1:E2"], "destination": "A1", "topRow": true, "leftColumn": true, "function": "sum"}))
+        .unwrap_err();
+    assert!(error.to_string().contains("spill from A1"), "{error}");
+    assert_eq!(n(&s, "B1"), 2.0);
+    assert_eq!(n(&s, "A2"), 3.0);
+    assert_eq!(n(&s, "B2"), 4.0);
+}
+
+#[test]
 fn advanced_filter_refuses_a_list_times_criteria_product_over_the_work_limit() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["A"]]})).unwrap();
