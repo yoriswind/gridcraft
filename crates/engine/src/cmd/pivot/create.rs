@@ -27,12 +27,13 @@ fn default_source(s: &Session) -> Result<String> {
     Ok(pv::range_text(&sh.name, r))
 }
 
-fn explicit_source(p: &Json) -> Option<&str> {
-    str_param(p, "source").or_else(|| str_param(p, "range")).filter(|text| !text.trim().is_empty())
+pub(super) fn source_param(s: &Session, p: &Json) -> Result<String> {
+    let source = str_param(p, "source").or_else(|| str_param(p, "range")).filter(|text| !text.trim().is_empty());
+    resolve_source_param(s, source)
 }
 
-pub(super) fn source_param(s: &Session, p: &Json) -> Result<String> {
-    match explicit_source(p) {
+fn resolve_source_param(s: &Session, source: Option<&str>) -> Result<String> {
+    match source {
         Some(t) => {
             // Bare ranges are on the active sheet; store them with the sheet name.
             let d = s.doc()?;
@@ -90,13 +91,14 @@ fn field_list(v: Option<&Json>) -> Vec<Json> {
 pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let active = d.wb.active_sheet();
+    let explicit = ["source", "range"].into_iter().filter_map(|key| str_param(p, key)).find(|text| !text.trim().is_empty());
     // Read and validate the source before editing the workbook.
-    let (source, src) = if explicit_source(p).is_none()
+    let (source, src) = if explicit.is_none()
         && let Some(inferred) = source_with_preceding_header(&d.wb, &d.selection)
     {
         inferred
     } else {
-        let source = source_param(s, p)?;
+        let source = resolve_source_param(s, explicit)?;
         let data = pv::read_source(&d.wb, &source, active).map_err(other)?;
         (source, data)
     };
