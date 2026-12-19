@@ -1,0 +1,55 @@
+name: GridCraft 5277 Windows task-pane ownership
+
+on:
+  push:
+    branches: [validation/5277-windows-pane-86c5d5dd]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out the validation harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify that this runner has a visible Windows desktop
+        shell: pwsh
+        run: |
+          python .github/validation/5277-windows/task-pane.py desktop "$env:RUNNER_TEMP/gridcraft-5277-proof"
+      - name: Check out the exact Ready source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 86c5d5dd9805f00576d4f7994fab8f9517a99546
+          path: gridcraft-source
+          persist-credentials: false
+      - name: Check out the source workflow's font input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Build and verify the two native windows
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5277-target
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+          CRAFT_FONTS_REQUIRED: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          python .github/validation/5277-windows/task-pane.py run "$env:RUNNER_TEMP/gridcraft-5277-proof" "$env:GITHUB_WORKSPACE/gridcraft-source"
+      - name: Retain only the window and task-pane observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5277-windows-pane-86c5d5dd
+          path: ${{ runner.temp }}/gridcraft-5277-proof/*.json
+          if-no-files-found: warn
+          retention-days: 7
