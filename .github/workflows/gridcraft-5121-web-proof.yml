@@ -1,0 +1,72 @@
+name: GridCraft 5121 Web validation bundle
+
+on:
+  push:
+    branches: [validation/5121-web-bundle-ed99f550]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GRIDCRAFT_SOURCE: ed99f55012eb7e2b8f4182158a19dbb91e661f09
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+      CRAFT_FONTS_REQUIRED: '1'
+    steps:
+      - name: Check out the exact PR source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.GRIDCRAFT_SOURCE }}
+          persist-credentials: false
+      - name: Check out the source workflow's font input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Install verified bundler and Web target
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100.1
+          tools_dir="$RUNNER_TEMP/gridcraft-web-tools"
+          mkdir -p "$tools_dir"
+          curl --fail --location --retry 2 --max-time 120 \
+            https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$tools_dir/trunk.tar.gz"
+          echo "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f  $tools_dir/trunk.tar.gz" | sha256sum --check
+          tar -xzf "$tools_dir/trunk.tar.gz" -C "$tools_dir" trunk
+          echo "$tools_dir" >> "$GITHUB_PATH"
+      - name: Build the Web bundle from locked source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GRIDCRAFT_SOURCE"
+          test "$(git -C "$CRAFT_FONTS_DIR" rev-parse HEAD)" = b076417b5880bd4154bd22f00695b1d28c6bea83
+          (cd apps/gridcraft-web && trunk build --release --locked)
+          git diff --exit-code
+          test -s dist/web/index.html
+          test -n "$(find dist/web -name '*.wasm' -size +0c -print -quit)"
+          test -n "$(find dist/web -name '*.js' -size +0c -print -quit)"
+          {
+            printf 'source=%s\n' "$(git rev-parse HEAD)"
+            printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf 'workflow=%s\n' "$GITHUB_SHA"
+            printf 'fonts=%s\n' "$(git -C "$CRAFT_FONTS_DIR" rev-parse HEAD)"
+            printf 'lockfile=%s\n' "$(sha256sum Cargo.lock | cut -d ' ' -f 1)"
+            rustc --version
+            trunk --version
+          } > dist/web/source-verification.txt
+          (cd dist/web && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/web-sha256.txt"
+          cp "$RUNNER_TEMP/web-sha256.txt" dist/web/sha256.txt
+      - name: Retain the bundle as an Actions artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gridcraft-web-5121-ed99f550
+          path: dist/web/
+          if-no-files-found: error
+          retention-days: 7
