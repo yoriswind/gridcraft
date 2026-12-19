@@ -1,0 +1,61 @@
+name: GridCraft 5381 displayed-note PDF proof
+
+on:
+  push:
+    branches: [validation/5381-note-export-d90844a4]
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5381-target
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+      CRAFT_FONTS_REQUIRED: '1'
+    steps:
+      - name: Check out the validation harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the exact Ready PR source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d90844a481900571295040b1678e8b3bb6b9aa8c
+          path: gridcraft-source
+          persist-credentials: false
+      - name: Check out the source workflow's font input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Prepare the locked Rust build and PDF tools
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          if ! command -v pdftotext || ! command -v pdfinfo; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          rustc --version
+          pdftotext -v
+          pdfinfo -v
+      - name: Export the paired workbooks and run the reverted control
+        shell: bash
+        run: |
+          python3 .github/validation/5381/compare.py "$GITHUB_WORKSPACE/gridcraft-source" \
+            "$GITHUB_WORKSPACE/.github/validation/5381" "$RUNNER_TEMP/gridcraft-5381-proof"
+      - name: Retain the PDFs, extracted text and evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5381-note-export-d90844a4
+          path: ${{ runner.temp }}/gridcraft-5381-proof/
+          if-no-files-found: warn
+          retention-days: 7
