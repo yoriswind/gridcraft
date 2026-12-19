@@ -169,6 +169,36 @@ def observe(process, cli, port, env, report):
     final = control("document.inspect")
     for field in ("activeCell", "dirty", "selection", "undo", "redo"):
         assert field in before and final[field] == before[field], field
+    if env.get("GRIDCRAFT_X11_FILE_DROP") == "1":
+        from x11_drop import drop_workbook
+
+        control("window.activate", {"window": second})
+        probe("child Selection Pane before file drop", second, True)
+        roots = {w["xid"] for w in report["initial_windows"]}
+        children = {w["xid"] for w in report["two_windows"]} - roots
+        assert len(children) == 1
+        fixture, report["file_drop"] = drop_workbook(
+            cli, Path(env["XDG_CONFIG_HOME"]), children.pop(),
+        )
+
+        def inspect_drop():
+            ui = control("ui.inspect")
+            if ui["activeWindow"] in expected:
+                return None
+            assert ui["activeWindow"] is not None and ui["taskPane"] is None, ui["taskPane"]
+            doc = control("document.inspect")
+            return ui if doc["path"] == str(fixture) else None
+
+        opened = wait_for(inspect_drop, "workbook opened by native X11 file drop", 20)
+        dropped_window = opened["activeWindow"]
+        dropped_book = control("sheet.read", {"range": "A2"})
+        assert dropped_book["values"] == [["GridCraft drop specimen"]], dropped_book
+        report["file_drop"]["new_window"] = dropped_window
+        report["file_drop"]["new_window_pane"] = opened["taskPane"]
+        report["file_drop"]["cell_a2"] = dropped_book["values"][0][0]
+        control("window.close", {"window": dropped_window})
+        control("window.activate", {"window": second})
+        probe("child Selection Pane after file drop", second, True)
     control("window.close", {"window": second})
     probe("first Watch Window after closing second", first, True)
     assert [w["window"] for w in control("window.list")] == [first]
@@ -232,8 +262,12 @@ def run(source, out):
         desktop = "hosted Windows desktop" if os.name == "nt" else "hosted Linux X11 desktop (Xvfb)"
         report["scope"] = (
             f"Two native windows on the {desktop}, using authenticated Control. "
-            "Physical file drop and assistive technology are unexercised."
         )
+        if "file_drop" in report:
+            report["scope"] += (
+                "A synthetic pointer gesture delivered an XLSX over native X11 drag-and-drop. "
+            )
+        report["scope"] += "Physical input devices and assistive technology are unexercised."
     except Exception as exc:
         report["status"] = "failed"
         report["error"] = repr(exc)
