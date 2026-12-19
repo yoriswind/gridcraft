@@ -47,7 +47,7 @@ def controls(server_port, report):
     session = webdriver("POST", "/session", {"capabilities": {"alwaysMatch": {
         "browserName": "chrome",
         "goog:chromeOptions": {"binary": chrome, "args": [
-            "--headless=new", "--window-size=1120,980", "--enable-unsafe-swiftshader",
+            "--ozone-platform=x11", "--window-size=1120,980", "--enable-unsafe-swiftshader",
             "--disable-background-networking", "--disable-sync", "--no-first-run",
         ]},
     }}})
@@ -65,6 +65,7 @@ def controls(server_port, report):
 
     def snapshot(name):
         result = evaluate(f"(window.gridcraftImeEvidence.snapshot({json.dumps(name)}), window.gridcraftImeEvidence.read())")
+        result.update(evaluate("({fine: matchMedia('(pointer: fine)').matches, hover: matchMedia('(hover: hover)').matches})"))
         report["states"][name] = result
         return result
 
@@ -98,7 +99,9 @@ def controls(server_port, report):
             f"{mode} startup", 50,
         )
         start = snapshot(f"{mode} startup")
-        assert start["coarse"] == coarse and start["noHover"] == coarse, start
+        assert (start["coarse"], start["noHover"], start["fine"], start["hover"]) == (
+            coarse, coarse, not coarse, not coarse
+        ), start
         assert start["events"][0]["label"] == "before app startup", start
         if coarse:
             wait_element("CANVAS", "coarse startup settled")
