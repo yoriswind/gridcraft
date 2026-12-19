@@ -185,7 +185,11 @@ def run(source, out):
         if os.name != "nt":
             width, height = map(int, command("xdotool", "getdisplaygeometry").split())
             assert width > 0 and height > 0
-            report["x11_desktop"] = {"size": [width, height]}
+            report["x11_desktop"] = {
+                "size": [width, height],
+                "window_manager": command("xprop", "-root", "_NET_SUPPORTING_WM_CHECK"),
+                "wgpu_backend": os.environ.get("WGPU_BACKEND"),
+            }
         assert command("git", "rev-parse", "HEAD", cwd=source) == HEAD
         assert command("git", "rev-parse", "HEAD", cwd=Path(os.environ["CRAFT_FONTS_DIR"])) == FONTS
         command("git", "diff", "--exit-code", cwd=source)
@@ -206,8 +210,13 @@ def run(source, out):
         env["APPDATA"] = str(scratch)
         env["XDG_CONFIG_HOME"] = str(scratch)
         env["XDG_DATA_HOME"] = str(scratch)
+        if os.name != "nt":
+            runtime = scratch / "runtime"
+            runtime.mkdir(mode=0o700)
+            env["XDG_RUNTIME_DIR"] = str(runtime)
         env["GRIDCRAFT_CONTROL_TOKEN"] = secrets.token_hex(32)
-        with (scratch / "app-stderr.log").open("wb") as log:
+        log_path = scratch / "app-stderr.log"
+        with log_path.open("wb") as log:
             process = subprocess.Popen([app, "--sample", "sales", "--control", str(port),
                                         "--automation-read-root", scratch, "--automation-write-root", scratch],
                                        cwd=scratch, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -228,6 +237,12 @@ def run(source, out):
     except Exception as exc:
         report["status"] = "failed"
         report["error"] = repr(exc)
+        if "log_path" in locals() and log_path.exists():
+            with log_path.open("rb") as log:
+                log.seek(max(0, log_path.stat().st_size - 12_000))
+                report["application_error_tail"] = log.read().decode("utf-8", "replace").replace(
+                    env["GRIDCRAFT_CONTROL_TOKEN"], "[isolated test token]",
+                )
         raise
     finally:
         name = "windows-pane.json" if os.name == "nt" else "x11-pane.json"
