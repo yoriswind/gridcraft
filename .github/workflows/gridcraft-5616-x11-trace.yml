@@ -2,7 +2,7 @@ name: GridCraft 5616 desktop trace inspection
 
 on:
   push:
-    branches: [validation/5616-x11-trace-db97ddba]
+    branches: [validation/5616-x11-trace-db97ddba-r2]
 
 permissions:
   contents: read
@@ -32,6 +32,7 @@ jobs:
           persist-credentials: false
       - name: Install the app, display, and ribbon-reading dependencies
         run: |
+          grep -F '"ui.ribbon" => {' gridcraft-source/crates/ui-egui/src/control.rs
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev \
@@ -70,7 +71,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gridcraft-5616-x11-trace-db97ddba
+          name: gridcraft-5616-x11-trace-db97ddba-r2
           path: |
             ${{ runner.temp }}/gridcraft-5616-proof/trace-inspection.json
             ${{ runner.temp }}/gridcraft-5616-proof/ribbon-before.png

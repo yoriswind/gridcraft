@@ -85,7 +85,7 @@ def exercise(process, cli, port, env, out, report):
     put("B40", "=A40")
     put("D40", "=D40")
     selected("B40")
-    control("ui.ribbonTab", {"tab": "Formulas"})
+    control("ui.ribbon", {"tab": "Formulas"})
     assert len(control("formulas.tracePrecedents")) == 1
     assert counts() == ZERO, "The engine-only query must leave the overlay empty"
     workbook = control("document.inspect")
