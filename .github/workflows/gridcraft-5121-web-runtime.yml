@@ -1,0 +1,41 @@
+name: GridCraft 5121 Web runtime controls
+
+on:
+  push:
+    branches: [validation/5121-web-runtime-ed99f550]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  browser:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retrieve the verified Web bundle from its exact artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/yoriswind/gridcraft/actions/artifacts/17321159963/zip > "$RUNNER_TEMP/web.zip"
+          echo "5368794afc15f9495aa28a3fd659f89bc1b8a8e58d80530f9f3b9b768528e96b  $RUNNER_TEMP/web.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/web.zip" -d "$RUNNER_TEMP/gridcraft-web"
+          grep -Fx 'source=ed99f55012eb7e2b8f4182158a19dbb91e661f09' "$RUNNER_TEMP/gridcraft-web/source-verification.txt"
+      - name: Verify and run the hosted Chromium controls
+        shell: bash
+        run: |
+          echo '8dba6455ae9bb3df11b05c18ee9555119c5822f45e4eff85acaf03bed3adc94e  .github/validation/5121-web-ime-event-observer.js' | sha256sum --check
+          python3 .github/validation/5121-web-runtime.py "$RUNNER_TEMP/gridcraft-web" "$RUNNER_TEMP/web-runtime.json"
+      - name: Retain the browser observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-web-runtime-5121-ed99f550
+          path: ${{ runner.temp }}/web-runtime.json
+          if-no-files-found: warn
+          retention-days: 7
