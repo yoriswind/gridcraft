@@ -12,10 +12,6 @@ jobs:
     if: github.repository == 'yoriswind/gridcraft'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5381-target
-      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
-      CRAFT_FONTS_REQUIRED: '1'
     steps:
       - name: Check out the validation harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -48,6 +44,10 @@ jobs:
           pdfinfo -v
       - name: Export the paired workbooks and run the reverted control
         shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5381-target
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+          CRAFT_FONTS_REQUIRED: '1'
         run: |
           python3 .github/validation/5381/compare.py "$GITHUB_WORKSPACE/gridcraft-source" \
             "$GITHUB_WORKSPACE/.github/validation/5381" "$RUNNER_TEMP/gridcraft-5381-proof"
