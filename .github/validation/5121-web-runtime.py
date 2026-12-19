@@ -81,6 +81,10 @@ def controls(server_port, report):
             for kind in ("mousePressed", "mouseReleased"):
                 cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
 
+    def send_key(name, code):
+        for kind in ("keyDown", "keyUp"):
+            cdp("Input.dispatchKeyEvent", type=kind, key=name, code=name, windowsVirtualKeyCode=code)
+
     def cell():
         return evaluate("window.gridcraft.docInspect().then(v => v.activeCell)")
 
@@ -109,16 +113,13 @@ def controls(server_port, report):
         report["selections"][mode] = selected
         if not coarse:
             return
-        time.sleep(0.65)
-        send_pointer(x, y, True)
-        time.sleep(0.08)
-        send_pointer(x, y, True)
-        wait_element("INPUT", "coarse explicit editor")
+        send_key("F2", 113)
+        wait_element("INPUT", "coarse explicit F2 editor")
+        assert evaluate("window.gridcraft.uiInspect().then(v => v.editor?.cell)") == selected
         text = "EDIT5097"
         cdp("Input.insertText", text=text)
         wait_for(lambda: evaluate(f"window.gridcraft.uiInspect().then(v => v.editor?.text === '{text}')"), "explicit editor draft")
-        for kind in ("keyDown", "keyUp"):
-            cdp("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13)
+        send_key("Enter", 13)
         verify = "window.gridcraft.execute('cell.get', {cell: " + json.dumps(selected) + "}).then(v => v.input)"
         wait_for(lambda: evaluate(verify) == text, "explicit editor commit")
         report["committed"] = {"cell": selected, "text": text}
