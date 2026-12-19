@@ -1,5 +1,5 @@
 """Observe per-window task-pane ownership through the ordinary authenticated CLI."""
-from ctypes import POINTER, Structure, WINFUNCTYPE, WinDLL, byref, create_unicode_buffer, sizeof, wintypes
+from ctypes import POINTER, Structure, byref, create_unicode_buffer, sizeof, wintypes
 from datetime import UTC, datetime
 from pathlib import Path
 import hashlib
@@ -18,6 +18,8 @@ FONTS = "37827adc41fd165f9a9234ac40f94dbad353aa69"
 
 
 def win32():
+    from ctypes import WinDLL
+
     user = WinDLL("user32", use_last_error=True)
     kernel = WinDLL("kernel32", use_last_error=True)
     user.GetProcessWindowStation.restype = wintypes.HANDLE
@@ -47,7 +49,9 @@ def visible_desktop():
             "width": user.GetSystemMetrics(0), "height": user.GetSystemMetrics(1)}
 
 
-def app_windows(pid):
+def windows_app_windows(pid):
+    from ctypes import WINFUNCTYPE
+
     user, _ = win32()
     callback = WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = (callback, wintypes.LPARAM)
@@ -73,6 +77,28 @@ def app_windows(pid):
 
 def command(*args, cwd=None):
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+
+def app_windows(pid):
+    if os.name == "nt":
+        return windows_app_windows(pid)
+    search = subprocess.run(
+        ["xdotool", "search", "--onlyvisible", "--pid", str(pid)],
+        capture_output=True, text=True, timeout=5,
+    )
+    if search.returncode == 1 and not search.stdout.strip() and not search.stderr.strip():
+        return []
+    search.check_returncode()
+    windows = []
+    for window in sorted(set(search.stdout.split())):
+        title = command("xdotool", "getwindowname", window)
+        bounds = dict(line.split("=", 1) for line in command(
+            "xdotool", "getwindowgeometry", "--shell", window,
+        ).splitlines())
+        width, height = int(bounds["WIDTH"]), int(bounds["HEIGHT"])
+        if title and width > 0 and height > 0:
+            windows.append({"xid": window, "title": title, "size": [width, height]})
+    return windows
 
 
 def wait_for(probe, label, seconds=15):
@@ -156,6 +182,10 @@ def observe(process, cli, port, env, report):
 def run(source, out):
     report = {"source": HEAD, "fonts": FONTS, "observed_at": datetime.now(UTC).isoformat()}
     try:
+        if os.name != "nt":
+            width, height = map(int, command("xdotool", "getdisplaygeometry").split())
+            assert width > 0 and height > 0
+            report["x11_desktop"] = {"size": [width, height]}
         assert command("git", "rev-parse", "HEAD", cwd=source) == HEAD
         assert command("git", "rev-parse", "HEAD", cwd=Path(os.environ["CRAFT_FONTS_DIR"])) == FONTS
         command("git", "diff", "--exit-code", cwd=source)
@@ -164,7 +194,8 @@ def run(source, out):
         report["cargo_lock_sha256"] = hashlib.sha256((source / "Cargo.lock").read_bytes()).hexdigest()
         subprocess.run(["cargo", "build", "--locked", "-p", "gridcraft", "-p", "gridcraft-cli"], cwd=source, check=True)
         target = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
-        app, cli = target / "gridcraft.exe", target / "gridcraft-cli.exe"
+        suffix = ".exe" if os.name == "nt" else ""
+        app, cli = target / f"gridcraft{suffix}", target / f"gridcraft-cli{suffix}"
         report["application_sha256"] = hashlib.sha256(app.read_bytes()).hexdigest()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -173,6 +204,8 @@ def run(source, out):
         scratch.mkdir()
         env = os.environ.copy()
         env["APPDATA"] = str(scratch)
+        env["XDG_CONFIG_HOME"] = str(scratch)
+        env["XDG_DATA_HOME"] = str(scratch)
         env["GRIDCRAFT_CONTROL_TOKEN"] = secrets.token_hex(32)
         with (scratch / "app-stderr.log").open("wb") as log:
             process = subprocess.Popen([app, "--sample", "sales", "--control", str(port),
@@ -187,13 +220,18 @@ def run(source, out):
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
-        report["scope"] = "Two real native HWNDs on the hosted Windows desktop, using authenticated Control. Physical file-drop and assistive technology unexercised."
+        desktop = "hosted Windows desktop" if os.name == "nt" else "hosted Linux X11 desktop (Xvfb)"
+        report["scope"] = (
+            f"Two native windows on the {desktop}, using authenticated Control. "
+            "Physical file drop and assistive technology are unexercised."
+        )
     except Exception as exc:
         report["status"] = "failed"
         report["error"] = repr(exc)
         raise
     finally:
-        (out / "windows-pane.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        name = "windows-pane.json" if os.name == "nt" else "x11-pane.json"
+        (out / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
