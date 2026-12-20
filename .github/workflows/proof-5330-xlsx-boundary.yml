@@ -1,0 +1,61 @@
+name: GridCraft 5330 control-properties repair
+
+on:
+  push:
+    branches: [validation/5330-control-properties-bb35d3b]
+
+permissions:
+  contents: read
+
+jobs:
+  xlsx-boundary:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: bb35d3bd721f88ef58437a44bdbe4139a4b8c427
+          path: gridcraft-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Check the exact CLI candidate and exercise both control-properties forms
+        run: |
+          source="$GITHUB_WORKSPACE/gridcraft-source"
+          test "$(git -C "$source" rev-parse HEAD)" = bb35d3bd721f88ef58437a44bdbe4139a4b8c427
+          test "$(git -C "$source" rev-parse 'HEAD^{tree}')" = bcb4c60c7995ef0ee13c1600b84590964c3c894b
+          git -C "$source" diff --exit-code HEAD --
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/gridcraft-5330-target"
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_PROFILE_TEST_DEBUG=0
+          (
+            cd "$source"
+            cargo fmt -p gridcraft-cli -- --check
+            cargo clippy --locked -p gridcraft-cli --all-targets -- -D warnings
+            cargo test --locked -p gridcraft-cli
+            cargo build --locked -p gridcraft-cli
+          )
+          python -B .github/validation/5330-xlsx-boundary/check_boundary.py "$CARGO_TARGET_DIR/debug/gridcraft-cli" "$RUNNER_TEMP/gridcraft-5330-proof"
+      - name: Retain the bounded observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5330-control-properties-bb35d3b
+          path: ${{ runner.temp }}/gridcraft-5330-proof/xlsx-boundary-report.json
+          if-no-files-found: warn
+          retention-days: 7
