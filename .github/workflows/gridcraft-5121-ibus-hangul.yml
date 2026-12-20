@@ -2,7 +2,7 @@ name: GridCraft 5121 OS Hangul composition diagnostic
 
 on:
   push:
-    branches: [validation/5121-ibus-hangul-ed99f550]
+    branches: [validation/5121-ibus-hangul-ed99f550-r2]
 
 permissions:
   contents: read
@@ -41,6 +41,8 @@ jobs:
           manager=$!
           trap 'ibus exit >/dev/null 2>&1 || true; kill "$manager" 2>/dev/null || true' EXIT
           gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode hangul
+          gsettings set org.freedesktop.ibus.engine.hangul disable-latin-mode true
+          gsettings get org.freedesktop.ibus.engine.hangul disable-latin-mode | grep -Fx true
           ibus-daemon --daemonize --xim
           for attempt in {1..40}; do
             if ibus engine hangul 2>/dev/null && ibus engine | grep -Fx hangul; then
@@ -55,7 +57,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gridcraft-ibus-hangul-5121-ed99f550
+          name: gridcraft-ibus-hangul-5121-ed99f550-r2
           path: ${{ runner.temp }}/ime-runtime.json
           if-no-files-found: warn
           retention-days: 7

@@ -110,6 +110,13 @@ def controls(server_port, report):
         report["ime_chrome_window"] = matches[0]
         subprocess.run(["xdotool", "windowactivate", "--sync", matches[0]], check=True, timeout=8)
         evaluate("document.getElementById('probe').focus()")
+        # Set the engine after Chromium owns the input context. A selection
+        # made while setting up the runner is insufficient evidence for it.
+        subprocess.run(["ibus", "engine", "hangul"], check=True, timeout=5)
+        report["engine_after_browser_focus"] = subprocess.check_output(
+            ["ibus", "engine"], text=True, timeout=5,
+        ).strip()
+        assert report["engine_after_browser_focus"] == "hangul"
         native("g", "k", "s", "Return")
         time.sleep(0.4)
         result = snapshot("IBus calibration in plain HTML input")
