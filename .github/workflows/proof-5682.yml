@@ -1,0 +1,125 @@
+name: GridCraft 5682 focused controls
+on:
+  push:
+    branches: [validation/5682-input-deb0a599]
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: deb0a59959949326e43bed337dae7940eb5a3cd6
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify source and install dependencies
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = deb0a59959949326e43bed337dae7940eb5a3cd6
+          test "$(git rev-parse HEAD^)" = 0ab72d91161ee1e083d935c15e1a8d121e0875f5
+          test "$(git rev-parse 'HEAD^{tree}')" = 44cec004fc2814791b03d293a79b602629dbb835
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts-input" >> "$GITHUB_ENV"
+          echo 'CRAFT_FONTS_REQUIRED=1' >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Prove the old queue accepts the deferred input
+        run: |
+          sed -i 's/poll_queue(app, ctx, true);/poll_queue(app, ctx, false);/' crates/ui-egui/src/control.rs
+          rc=0
+          cargo test --locked -p gridcraft-web --bin gridcraft-web hidden_input_cannot_follow_a_workbook_switch_into_the_next_frame > negative.log 2>&1 || rc=$?
+          tail -28 negative.log
+          test "$rc" = 101
+          grep -Fx 'test api::tests::hidden_input_cannot_follow_a_workbook_switch_into_the_next_frame ... FAILED' negative.log
+      - name: Verify queue, screenshot slots and preferences on the exact head
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          set -o pipefail
+          git show HEAD:crates/ui-egui/src/control.rs > crates/ui-egui/src/control.rs
+          git diff --exit-code HEAD
+          cargo test --locked -p gridcraft-web --bin gridcraft-web -- api::tests:: prefs::tests:: | tee positive.log
+          grep -Fx 'test api::tests::hidden_input_cannot_follow_a_workbook_switch_into_the_next_frame ... ok' positive.log
+          grep -Fx 'test api::tests::hidden_calls_drain_the_ordered_queue_without_a_frame ... ok' positive.log
+          cargo test --locked -p gridcraft-ui-egui --lib control::tests:: | tee control.log
+          grep -Fx 'test control::tests::polling_without_a_frame_releases_expired_screenshots_before_admission ... ok' control.log
+      - name: Build the web app and load bindings for the locked wasm-bindgen version
+        id: wasm
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          git diff --exit-code HEAD
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --target wasm32-unknown-unknown -p gridcraft-web --bin gridcraft-web
+          curl -fsSL --retry 2 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz -o bindgen.tgz
+          echo '82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  bindgen.tgz' | sha256sum -c -
+          tar xzf bindgen.tgz --strip-components=1 wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen
+          ./wasm-bindgen --target web --out-dir demo --out-name grid target/wasm32-unknown-unknown/debug/gridcraft-web.wasm
+          git diff --exit-code HEAD
+      - name: Exercise a same-origin host iframe in foreground and background Chrome tabs
+        if: always() && steps.wasm.outcome == 'success' && !cancelled()
+        run: |
+          cd demo
+          sed '/data-trunk/d; /<\/body>/i <script type="module">import init from "./grid.js"; await init();</script>' ../apps/gridcraft-web/index.html > index.html
+          echo '<iframe width="1024" height="768" src="index.html?host=parent&webgl"></iframe>' > host.html
+          npm install --ignore-scripts --no-audit --no-fund puppeteer-core@24.31.0
+          python3 -m http.server 8765 --bind 127.0.0.1 &
+          cat > test.mjs <<'JS'
+          import puppeteer from 'puppeteer-core';
+          import assert from 'node:assert/strict';
+          const browser = await puppeteer.launch({channel:'chrome', headless:false,
+            ignoreDefaultArgs:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'],
+            args:['--enable-unsafe-swiftshader','--use-angle=swiftshader']});
+          try {
+            const page = await browser.newPage();
+            page.on('pageerror',e=>console.log(String(e)));
+            page.on('console',m=>console.log(m.text().slice(0,300)));
+            await page.goto('http://127.0.0.1:8765/host.html');
+            const frame = page.frames().find(f=>f.url().includes('host=parent'));
+            await frame.waitForFunction(()=>!!window.gridcraft?.execute,{timeout:60000});
+            assert.equal(await frame.evaluate(()=>document.hidden),false);
+            await frame.evaluate(()=>gridcraft.execute('file.new',{}));
+            await frame.evaluate(()=>gridcraft.execute('cell.set',{cell:'A1',input:'visible'}));
+            const tab = await browser.newPage();
+            await tab.bringToFront();
+            await new Promise(done=>setTimeout(done,3500));
+            assert.equal(await frame.evaluate(()=>document.hidden),true);
+            const result=await frame.evaluate(async()=>{
+              let painted=false;
+              requestAnimationFrame(()=>painted=true);
+              const started=performance.now();
+              await gridcraft.execute('cell.set',{cell:'A1',input:'hidden'});
+              await gridcraft.execute('options.autoComplete',{on:false});
+              const stored=JSON.parse(localStorage.getItem('gridcraft.ui')).autocomplete;
+              if (stored !== false) throw new Error('preference was not stored');
+              for (const [method,params] of [['ui.key',{key:'Delete'}],['ui.click',{x:10,y:10}]]) {
+                let refused=false;
+                try { await gridcraft.request(method,params); } catch (e) { refused=String(e).includes('hidden tab'); }
+                if (!refused) throw new Error(method+' was not refused');
+              }
+              const {values}=await gridcraft.request('sheet.read',{range:'A1'});
+              const {dirty}=await gridcraft.docInspect({});
+              return {values,dirty,stored,painted,hidden:document.hidden,ms:performance.now()-started};
+            });
+            console.log('Hidden iframe result',JSON.stringify(result));
+            assert.deepEqual(result.values,[['hidden']]);
+            assert.ok(result.dirty && result.hidden && !result.painted);
+            await page.bringToFront();
+            const visible=await frame.evaluate(()=>gridcraft.request('sheet.read',{range:'A1'}));
+            assert.deepEqual(visible.values,[['hidden']]);
+            console.log('Visible readback passed');
+          } finally { await browser.close(); }
+          JS
+          timeout 150s xvfb-run -a node test.mjs
