@@ -631,6 +631,96 @@ fn longer_sheet_filter_does_not_replace_or_clear_the_table_filter() {
 }
 
 #[test]
+fn last_table_criterion_clear_history_baseline() {
+    let seed = |with_criterion| {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["a", "old"], ["b", "new"], ["c", "other"]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+        {
+            let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.tables[0].filter_button = true;
+            let mut criteria = Vec::new();
+            if with_criterion {
+                sh.tables[0].filter = vec![(1, FilterCriterion::Values { values: vec!["old".into()], blanks: false, identities: vec![] })];
+                criteria.push((0, FilterCriterion::Values { values: vec!["new".into()], blanks: false, identities: vec![] }));
+            }
+            sh.autofilter = Some(AutoFilter { range: RangeRef::parse("B1:B3").unwrap(), criteria });
+        }
+        s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+        s
+    };
+    let hidden = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        [sh.is_row_hidden(1), sh.is_row_hidden(2), sh.is_row_hidden(3)]
+    };
+    let verify_no_criteria = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].filter.is_empty());
+        assert!(sh.autofilter.as_ref().is_none_or(|af| af.criteria.is_empty()));
+    };
+
+    let mut filtered = seed(true);
+    filtered.execute("data.reapply", json!({})).unwrap();
+    assert_eq!(hidden(&filtered), [true, false, true], "Reapply filtered row 4 outside its live mirror");
+    filtered.execute("data.filterBy", json!({"column": "B", "clear": true})).unwrap();
+    assert_eq!(hidden(&filtered), [false, false, true]);
+    verify_no_criteria(&filtered);
+
+    filtered.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(hidden(&filtered), [true, false, true]);
+    {
+        let sh = filtered.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.tables[0].filter.is_empty() && !sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    }
+    filtered.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&filtered), [false, false, true]);
+    verify_no_criteria(&filtered);
+
+    let mut manual = seed(false);
+    manual.execute("home.hideRows", json!({"rows": "4:4"})).unwrap();
+    let mut stored = Vec::new();
+    for (history, session) in [("filter", &mut filtered), ("manual", &mut manual)] {
+        for cell in ["B1", "D1"] {
+            session.execute("selection.set", json!({"cell": cell})).unwrap();
+            session.execute("data.clearFilter", json!({})).unwrap();
+            assert_eq!(hidden(session), [false, false, true]);
+            verify_no_criteria(session);
+        }
+        let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut read_part = |name| {
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut xml).unwrap();
+            xml
+        };
+        let sheet = read_part("xl/worksheets/sheet1.xml");
+        let row = sheet
+            .split("<row ")
+            .skip(1)
+            .filter_map(|tag| tag.split_once('>').map(|(attributes, _)| attributes))
+            .find(|tag| tag.split_whitespace().any(|attribute| attribute == r#"r="4""#))
+            .unwrap();
+        assert!(row.split_whitespace().any(|attribute| attribute == r#"hidden="1""#));
+        let table = read_part("xl/tables/table1.xml");
+        stored.push((row.to_owned(), table));
+
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name": "last-clear-history.xlsx", "base64": saved["base64"]})).unwrap();
+        for cell in ["B1", "D1"] {
+            reopened.execute("selection.set", json!({"cell": cell})).unwrap();
+            reopened.execute("data.clearFilter", json!({})).unwrap();
+            assert_eq!(hidden(&reopened), [false, false, true]);
+            verify_no_criteria(&reopened);
+        }
+        println!("{history} history: row 4 hidden after Clear inside and outside the table, before and after XLSX reopen.");
+    }
+    assert_eq!(stored[0], stored[1], "the generated row tag and table XML contain the same information for both histories");
+    println!("XLSX row 4 attributes and table XML were identical.");
+}
+
+#[test]
 fn clearing_live_table_column_removes_only_its_saved_criterion() {
     let mut s = Session::new();
     s.new_workbook();
