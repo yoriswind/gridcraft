@@ -1,0 +1,58 @@
+name: GridCraft 5330 opaque target baseline
+
+on:
+  push:
+    branches: [validation/5330-opaque-target-baseline-b94532b]
+
+permissions:
+  contents: read
+
+jobs:
+  package-check:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Reproduce package reporting on the exact published tree
+        shell: bash
+        run: |
+          base=b94532b2383f18c6c4d85bf6a322e696b895ebe4
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 0813bcd7a23b078467634cfff63f24316a03f89b
+          test "$(git diff --name-only "$base" HEAD)" = $'.github/workflows/proof-5330-opaque-target-baseline.yml\napps/gridcraft-cli/src/check/tests.rs'
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_PROFILE_TEST_DEBUG=0
+          cargo fmt -p gridcraft-cli -- --check
+          log="$RUNNER_TEMP/opaque-target-baseline.log"
+          if cargo test --locked -p gridcraft-cli --lib check::tests::package_fidelity_handles_opaque_png_relationships -- --exact --nocapture 2>&1 | tee "$log"; then
+            echo "The existing checker already passed the binary target regression."
+          else
+            grep -F 'test check::tests::package_fidelity_handles_opaque_png_relationships ... FAILED' "$log"
+            grep -F 'angle comment: retained' "$log" | grep -F 'relationship image: target content is unknown'
+            grep -F 'plain comment: retained' "$log"
+          fi
+      - name: Retain the test observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5330-opaque-target-baseline-b94532b
+          path: ${{ runner.temp }}/opaque-target-baseline.log
+          if-no-files-found: warn
+          retention-days: 7
