@@ -1,0 +1,87 @@
+name: GridCraft 5224 HTML attribute contract
+
+# The HTML and TSV inputs are hand-authored synthetic fixtures for GridCraft #5224.
+
+on:
+  push:
+    branches: [validation/5224-html-attribute-contract-a1f6105]
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Run the unchanged GridCraft import and paste implementations
+        shell: bash
+        run: |
+          base=a1f610568d5d71c8cecf8efccaf165229dc826e7
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = b5c0685390250295719de73511fb0ab603c81529
+          test -z "$(git diff --name-only "$base" HEAD -- crates ':!crates/engine/src/tests.rs')"
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_PROFILE_TEST_DEBUG=0
+          rustfmt --edition 2024 --config skip_children=true --check crates/engine/src/tests.rs
+          cargo test --locked -p gridcraft-engine --lib tests::html_import_and_clipboard_preserve_attribute_contract -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/consumer.log"
+          grep -F 'test tests::html_import_and_clipboard_preserve_attribute_contract ... ok' "$RUNNER_TEMP/consumer.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: gridcraft-5224-consumer-a1f6105
+          path: ${{ runner.temp }}/consumer.log
+          if-no-files-found: warn
+          retention-days: 7
+  provider:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: d525cf04982a102cd219b437c96f4823b831d436
+          path: craft-libs-input
+          persist-credentials: false
+      - name: Run the pinned provider lexer without changing its implementation
+        shell: bash
+        run: |
+          cd craft-libs-input
+          test "$(git rev-parse HEAD)" = d525cf04982a102cd219b437c96f4823b831d436
+          test "$(git rev-parse HEAD:crates/html/src/lex.rs)" = 013e98e13744580df6564b888cf1d2b145630123
+          cp ../.github/validation/5224-html-contract/provider_probe.rs crates/html/tests/gridcraft_5224_attribute_projection.rs
+          cp ../.github/validation/5224-html-contract/attributes.html crates/html/tests/gridcraft_5224_attributes.html
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CARGO_PROFILE_TEST_DEBUG=0
+          cargo test --locked -p craft-html --test gridcraft_5224_attribute_projection -- --nocapture 2>&1 | tee "$RUNNER_TEMP/provider.log"
+          grep -F 'test pinned_lexer_characterizes_gridcraft_cell_attributes ... ok' "$RUNNER_TEMP/provider.log"
+          grep -F 'test pinned_lexer_characterizes_annotation_encoding_at_the_attribute_bound ... ok' "$RUNNER_TEMP/provider.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: gridcraft-5224-provider-d525cf0
+          path: ${{ runner.temp }}/provider.log
+          if-no-files-found: warn
+          retention-days: 7

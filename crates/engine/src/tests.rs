@@ -133,6 +133,31 @@ fn pasted_html_uses_the_real_tables_numeric_metadata_after_rcdata() {
 }
 
 #[test]
+fn html_import_and_clipboard_preserve_attribute_contract() {
+    let html = include_str!("../../../.github/validation/5224-html-contract/attributes.html");
+    let text = include_str!("../../../.github/validation/5224-html-contract/attributes.tsv");
+    let mut imported = Session::new();
+    let encoded = crate::io::base64_encode(html.as_bytes());
+    imported.execute("file.open", json!({"name": "attributes.html", "base64": encoded})).unwrap();
+    let mut pasted = s();
+    pasted.execute("edit.paste", json!({"at": "A1", "text": text, "html": html})).unwrap();
+    for (label, session) in [("file import", &imported), ("clipboard paste", &pasted)] {
+        for (cell, number) in
+            [("A1", 42.0), ("C1", 11.0), ("C2", 12.0), ("A3", 42.0), ("C3", 31.0), ("C4", 32.0), ("A5", 17.0), ("C5", 23.0), ("C6", 42.0)]
+        {
+            assert_eq!(v(session, cell), Value::number(number), "{label} {cell}");
+        }
+        for cell in ["B1", "A2", "B2", "B3", "A4", "B4"] {
+            assert!(v(session, cell).is_empty(), "{label} {cell}");
+        }
+        for (cell, expected) in [("B5", "Blank attribute"), ("A6", "Encoded number"), ("B6", "Literal &lt;")] {
+            assert_eq!(v(session, cell), Value::text(expected), "{label} {cell}");
+        }
+        println!("{label}: span placement, late numeric attribute, absent and empty values, and one-pass entity decoding passed.");
+    }
+}
+
+#[test]
 fn pasting_html_with_huge_spans_reads_only_the_text_shape() {
     // #2171: a web page's clipboard HTML with enormous colspan/rowspan crashed paste (OOM). The
     // HTML is now read only as far as the tab-separated text reaches; its numbers still apply.

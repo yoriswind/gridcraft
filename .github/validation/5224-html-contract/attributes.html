@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title><table><tr><td>TITLE_EXAMPLE</td></tr></table></title>
+</head>
+<body>
+<textarea><table><tr><td>TEXTAREA_EXAMPLE</td></tr></table></textarea>
+<table id="attribute-compatibility">
+<tr><td x:num="42" colspan="2" rowspan="2">Rp42</td><td x:num="11">Rp11</td></tr>
+<tr><td x:num="12">Rp12</td></tr>
+<tr><td
+  data-extra-01="1" data-extra-02="2" data-extra-03="3" data-extra-04="4" data-extra-05="5" data-extra-06="6" data-extra-07="7" data-extra-08="8"
+  data-extra-09="9" data-extra-10="10" data-extra-11="11" data-extra-12="12" data-extra-13="13" data-extra-14="14" data-extra-15="15" data-extra-16="16"
+  data-extra-17="17" data-extra-18="18" data-extra-19="19" data-extra-20="20" data-extra-21="21" data-extra-22="22" data-extra-23="23" data-extra-24="24"
+  data-extra-25="25" data-extra-26="26" data-extra-27="27" data-extra-28="28" data-extra-29="29" data-extra-30="30" data-extra-31="31" data-extra-32="32"
+  data-extra-33="33" data-extra-34="34" data-extra-35="35" data-extra-36="36" data-extra-37="37" data-extra-38="38" data-extra-39="39" data-extra-40="40"
+  data-extra-41="41" data-extra-42="42" data-extra-43="43" data-extra-44="44" data-extra-45="45" data-extra-46="46" data-extra-47="47" data-extra-48="48"
+  data-extra-49="49" data-extra-50="50" data-extra-51="51" data-extra-52="52" data-extra-53="53" data-extra-54="54" data-extra-55="55" data-extra-56="56"
+  data-extra-57="57" data-extra-58="58" data-extra-59="59" data-extra-60="60" data-extra-61="61" data-extra-62="62" data-extra-63="63" data-extra-64="quoted > stays in the attribute"
+  x:num="42" colspan="2" rowspan="2">Rp42</td><td x:num="31">Rp31</td></tr>
+<tr><td x:num="32">Rp32</td></tr>
+<tr><td x:num sdval="17">Rp17</td><td x:num="" sdval="17">Blank attribute</td><td sdval="23">Rp23</td></tr>
+<tr><td x:num="&#52;2" sdval="99">Encoded number</td><td>Literal &amp;lt;</td><td x:num="42" sdval="99">Rp42</td></tr>
+</table>
+</body>
+</html>
