@@ -1,0 +1,32 @@
+diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
+index c6af58f..f1eb083 100644
+--- a/crates/ui-egui/src/panes.rs
++++ b/crates/ui-egui/src/panes.rs
+@@ -37 +37,3 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) -> Option<(String, f32)> {
+-                if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
++                let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
++                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), app.ui.language.tr("Close")));
++                if close.clicked() {
+diff --git a/crates/ui-egui/tests/it/comments_pane.rs b/crates/ui-egui/tests/it/comments_pane.rs
+index 091579d..c59cead 100644
+--- a/crates/ui-egui/tests/it/comments_pane.rs
++++ b/crates/ui-egui/tests/it/comments_pane.rs
+@@ -47 +47,5 @@ fn comments_pane(h: &Harness) -> Node<'_> {
+-    let heading = h.get_by_role_and_label(Role::Label, "Comments");
++    task_pane(h, "Comments")
++}
++
++fn task_pane<'a>(h: &'a Harness, title: &'a str) -> Node<'a> {
++    let heading = h.get_by_role_and_label(Role::Label, title);
+@@ -50 +54 @@ fn comments_pane(h: &Harness) -> Node<'_> {
+-        .expect("the Comments heading is inside the task pane")
++        .expect("the heading is inside the task pane")
+@@ -333,7 +337 @@ fn inspect_reports_the_rendered_task_pane_without_changing_the_workbook() {
+-    // The icon has only a tooltip. Use the rendered title to hit the Close button on its row.
+-    let title = h.get_by_label("Watch Window").rect();
+-    let close = pos2(h.ctx.content_rect().right() - 21.0, title.center().y);
+-    let press = |pressed| Event::PointerButton { pos: close, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+-    h.input_mut().events.extend([Event::PointerMoved(close), press(true)]);
+-    h.step();
+-    h.input_mut().events.push(press(false));
++    task_pane(&h, "Watch Window").get_by_role_and_label(Role::Button, "Close").click_accesskit();

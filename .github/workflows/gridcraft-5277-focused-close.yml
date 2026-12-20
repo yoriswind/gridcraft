@@ -1,0 +1,62 @@
+name: GridCraft 5277 focused pane Close regression
+
+on:
+  push:
+    branches: [validation/5277-focused-pane-close-d3335224]
+
+permissions:
+  contents: read
+
+jobs:
+  close:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the validation patch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out exact Ready source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 86c5d5dd9805f00576d4f7994fab8f9517a99546
+          path: gridcraft-source
+          persist-credentials: false
+      - name: Check out the source workflow's font input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Install the test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal -c rustfmt
+          rustup default 1.100.1
+      - name: Verify candidate tree, format, and run the exact AccessKit regression
+        shell: bash
+        working-directory: gridcraft-source
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5277-test-target
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+          CRAFT_FONTS_REQUIRED: '1'
+        run: |
+          test "$(git rev-parse HEAD)" = 86c5d5dd9805f00576d4f7994fab8f9517a99546
+          test "$(git -C "$CRAFT_FONTS_DIR" rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          patch="$GITHUB_WORKSPACE/.github/validation/5277-pane-close/candidate.patch"
+          printf '%s  %s\n' 66f8cd725dfc1f36edf506108b10bd5466f36a3102def800f64605c32c5512dd "$patch" | sha256sum --check
+          git apply --unidiff-zero --index "$patch"
+          test "$(git write-tree)" = 1d7986dd25c0f6a9b228372e47453ab5a24dabdd
+          test "$(git rev-parse ':crates/ui-egui/src/panes.rs')" = f1eb083f480467fc53220d0c8710d55f11df1168
+          git diff --exit-code
+          rustfmt --check --edition 2024 crates/ui-egui/src/panes.rs crates/ui-egui/tests/it/comments_pane.rs
+          cargo test --locked -p gridcraft-ui-egui --test it -- \
+            --exact comments_pane::inspect_reports_the_rendered_task_pane_without_changing_the_workbook \
+            2>&1 | tee "$RUNNER_TEMP/gridcraft-5277-focused-test.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/gridcraft-5277-focused-test.log"
