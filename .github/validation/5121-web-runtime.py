@@ -16,18 +16,18 @@ import time
 
 
 class LoopbackFiles(SimpleHTTPRequestHandler):
-    def __init__(self, *args, canvas_focused, **kwargs):
-        self.canvas_focused = canvas_focused
+    def __init__(self, *args, pointer_released, **kwargs):
+        self.pointer_released = pointer_released
         super().__init__(*args, **kwargs)
 
     def log_message(self, *_):
         pass
 
     def do_POST(self):
-        if self.path != "/_gridcraft_ime_canvas_focused":
+        if self.path != "/_gridcraft_ime_pointer_released":
             self.send_error(404)
             return
-        self.canvas_focused.set()
+        self.pointer_released.set()
         self.send_response(204)
         self.end_headers()
 
@@ -68,7 +68,7 @@ def witnessed_first_syllable(witness):
     return "\ud55c" in witness["trusted_preedit"] and witness["trusted_insert_text"] == ["\ud55c"]
 
 
-def controls(server_port, report, canvas_focused):
+def controls(server_port, report, pointer_released):
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
         raise RuntimeError("The hosted runner has no supported Chromium binary")
@@ -159,13 +159,13 @@ def controls(server_port, report, canvas_focused):
         cdp("Emulation.setDeviceMetricsOverride", width=1024, height=768, deviceScaleFactor=1, mobile=coarse)
         cdp("Emulation.setTouchEmulationEnabled", enabled=coarse, maxTouchPoints=1)
 
-    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None, key_at_canvas_focus=False):
+    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None, retention=None):
         mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
         if keep_passive_input:
             mode = "coarse kept input" if input_hint is None else "coarse kept input with hint"
         settled_mode = mode
-        if key_at_canvas_focus:
-            mode = f"{mode} key at canvas focus"
+        if retention:
+            mode = f"{mode} at pointerup {retention}"
         startup_coarse = coarse and not keep_passive_input
         emulate(startup_coarse)
         cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/index.html?webgl&profile={mode.replace(' ', '-')}")
@@ -193,7 +193,7 @@ def controls(server_port, report, canvas_focused):
         x, y, _, _ = wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.grid)"), f"{mode} grid bounds")
         previous = cell()
         x, y = x + 93, y + 32
-        if not key_at_canvas_focus:
+        if not retention:
             send_pointer(x, y, coarse)
             selected = wait_for(lambda: (now if (now := cell()) != previous else None), f"{mode} passive selection")
             expected_surface = "CANVAS" if startup_coarse else "INPUT"
@@ -213,17 +213,54 @@ def controls(server_port, report, canvas_focused):
             if keep_passive_input:
                 assert evaluate(f"document.activeElement === {agent}"), "Passive selection lost its text agent"
                 assert start["active"]["inputMode"] == input_hint, start["active"]
-            if key_at_canvas_focus:
-                canvas_focused.clear()
-                evaluate("""document.addEventListener("focusin", function observedCanvas(event) {
-                    if (event.target.id !== "gridcraft_canvas") return;
-                    document.removeEventListener("focusin", observedCanvas, true);
-                    void fetch("/_gridcraft_ime_canvas_focused", {method: "POST"});
-                }, true)""")
+            if retention:
+                pointer_released.clear()
+                # Exercise the same compiled Web bundle three ways. Limit each
+                # intervention to this tap on the already focused input.
+                evaluate(f"window.retentionMode = {json.dumps(retention)}")
+                evaluate("""(() => {
+                    const canvas = document.getElementById("gridcraft_canvas");
+                    const agent = document.activeElement;
+                    const trace = window.retentionTrace = [];
+                    const record = event => trace.push({
+                        event, ms: performance.now(), active: document.activeElement.tagName
+                    });
+                    const during = type => window.event?.type === type &&
+                        window.event.target === canvas && document.activeElement === agent;
+                    const focus = canvas.focus.bind(canvas);
+                    canvas.focus = (...args) => {
+                        if (during("pointerup") && window.retentionMode !== "baseline") {
+                            record("skipped canvas focus");
+                            return;
+                        }
+                        return focus(...args);
+                    };
+                    const blur = agent.blur.bind(agent);
+                    agent.blur = () => {
+                        if (during("touchend") && window.retentionMode === "pointer and touch") {
+                            record("skipped input blur");
+                            return;
+                        }
+                        return blur();
+                    };
+                    canvas.addEventListener("mousedown", event => {
+                        if (window.retentionMode !== "baseline" && document.activeElement === agent) {
+                            event.preventDefault();
+                            record("prevented mousedown default");
+                        }
+                    }, {capture: true, once: true});
+                    document.addEventListener("pointerup", event => {
+                        if (event.target !== canvas || !event.isTrusted) return;
+                        record("pointerup");
+                        void fetch("/_gridcraft_ime_pointer_released", {method: "POST"});
+                    }, {capture: true, once: true});
+                    document.addEventListener("touchend", () => record("touchend"),
+                                              {capture: true, once: true});
+                })()""")
 
                 def type_at_focus():
-                    if not canvas_focused.wait(5):
-                        raise RuntimeError("The tap did not transfer focus to the canvas")
+                    if not pointer_released.wait(5):
+                        raise RuntimeError("The tap did not deliver pointerup to the canvas")
                     native("g", delay_ms=0)
                     time.sleep(0.17)
                     native("k", "s", "Return")
@@ -245,10 +282,28 @@ def controls(server_port, report, canvas_focused):
             result = {"cell": selected, "draft": draft, "committed": evaluate(cell_value),
                       "first_key_target": first_press["target"],
                       "witness": hangul_witness(events)}
-            if key_at_canvas_focus:
+            if retention:
+                result["interventions"] = evaluate("window.retentionTrace")
+                result["first_key_ms"] = first_press["ms"]
+                result["focus_events"] = [
+                    [event["ms"], event["type"], event["target"]["tag"]]
+                    for event in events if event.get("type") in ("focusin", "focusout")
+                ]
+                result["composed_once"] = (
+                    result["committed"] == "한" and witnessed_first_syllable(result["witness"])
+                )
                 prior_value = "window.gridcraft.execute('cell.get', {cell: " + json.dumps(previous) + "}).then(v => v.input)"
                 result["previous_cell"] = previous
                 result["previous_cell_value"] = evaluate(prior_value)
+                report["ime"][mode] = result
+                assert result["previous_cell_value"] in ("", None), "The original cell received input"
+                assert result["committed"], "The selected cell received no input"
+                trace = [item["event"] for item in result["interventions"]]
+                assert "pointerup" in trace and "touchend" in trace, trace
+                if retention != "baseline":
+                    assert "skipped canvas focus" in trace, trace
+                if retention == "pointer and touch":
+                    assert "skipped input blur" in trace, trace
             report["ime"][mode] = result
             return
         if not coarse:
@@ -282,7 +337,8 @@ def controls(server_port, report, canvas_focused):
             assert report["ime_controls_exact"], "Trusted fine-pointer and deliberate-editor controls must pass"
             run(True, keep_passive_input=True)
             run(True, keep_passive_input=True, input_hint="none")
-            run(True, keep_passive_input=True, input_hint="none", key_at_canvas_focus=True)
+            for retention in ("baseline", "pointer", "pointer and touch"):
+                run(True, keep_passive_input=True, input_hint="none", retention=retention)
             settled = report["ime"]["coarse kept input with hint"]
             assert settled["committed"] == "\ud55c" and witnessed_first_syllable(settled["witness"]), "The settled hint control must pass"
             return
@@ -313,8 +369,8 @@ def main(bundle, output):
             driver = str(Path(driver_dir) / "chromedriver")
         if not driver:
             raise RuntimeError("The hosted runner has no ChromeDriver")
-        canvas_focused = Event()
-        handler = partial(LoopbackFiles, directory=bundle, canvas_focused=canvas_focused)
+        pointer_released = Event()
+        handler = partial(LoopbackFiles, directory=bundle, pointer_released=pointer_released)
         with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -323,7 +379,7 @@ def main(bundle, output):
                                       stdout=driver_log, stderr=subprocess.STDOUT) as process:
                     try:
                         wait_for(lambda: webdriver("GET", "/status").get("ready"), "ChromeDriver", 12)
-                        controls(server.server_port, report, canvas_focused)
+                        controls(server.server_port, report, pointer_released)
                     finally:
                         process.terminate()
                         process.wait(timeout=8)

@@ -1,8 +1,8 @@
-name: GridCraft 5121 Web focus transition diagnostic
+name: GridCraft 5121 Web focus retention diagnostic
 
 on:
   push:
-    branches: [validation/5121-focus-event-ed99f550]
+    branches: [validation/5121-focus-retention-ed99f550]
 
 permissions:
   contents: read
@@ -57,7 +57,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gridcraft-5121-focus-event-ed99f550
+          name: gridcraft-5121-focus-retention-ed99f550
           path: ${{ runner.temp }}/ime-runtime.json
           if-no-files-found: warn
           retention-days: 7
