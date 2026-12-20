@@ -1,0 +1,55 @@
+name: GridCraft 5684 focused controls
+on:
+  push:
+    branches: [validation/5684-fonts-7cdfa4cd]
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7cdfa4cd18ff2aebd602f93d26a02f57555317ad
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify source and install dependencies
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = 7cdfa4cd18ff2aebd602f93d26a02f57555317ad
+          test "$(git rev-parse HEAD^)" = 894b418bf24f4366c83e35a964567c876cfe6df1
+          test "$(git rev-parse 'HEAD^{tree}')" = 16400cd55e34d789b7d04b4888045c5e00babbd6
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts-input" >> "$GITHUB_ENV"
+          echo 'CRAFT_FONTS_REQUIRED=1' >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Demonstrate the reported failure with the previous implementation
+        run: |
+          for path in crates/xlsx/src/read.rs crates/xlsx/src/write.rs crates/xlsx/src/theme.rs; do git show "HEAD^:$path" > "$path"; done
+          rc=0
+          cargo test --locked -p gridcraft-xlsx --lib script_defaults_fill_missing_body_fonts_independently > negative.log 2>&1 || rc=$?
+          tail -38 negative.log
+          test "$rc" = 101
+          grep -Fx 'test tests::roundtrip::script_defaults_fill_missing_body_fonts_independently ... FAILED' negative.log
+      - name: Check the corrected source and related controls
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          set -o pipefail
+          for path in crates/xlsx/src/read.rs crates/xlsx/src/write.rs crates/xlsx/src/theme.rs; do git show "HEAD:$path" > "$path"; done
+          git diff --exit-code HEAD
+          cargo test --locked -p gridcraft-xlsx --lib -- script_defaults_fill_missing_body_fonts_independently heading_and_script_specific_fonts_do_not_set_text_defaults theme::tests:: | tee positive.log
+          for name in tests::roundtrip::script_defaults_fill_missing_body_fonts_independently tests::roundtrip::heading_and_script_specific_fonts_do_not_set_text_defaults theme::tests::ea_and_cs_typefaces_roundtrip; do grep -Fx "test $name ... ok" positive.log; done
