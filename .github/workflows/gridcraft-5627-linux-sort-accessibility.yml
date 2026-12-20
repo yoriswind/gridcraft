@@ -1,0 +1,93 @@
+name: GridCraft 5627 Custom Sort accessibility
+
+on:
+  push:
+    branches: [validation/5627-linux-sort-accessibility-05c82f6-packages]
+
+permissions:
+  contents: read
+
+jobs:
+  custom-sort:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - name: Check out the validation harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out exact Ready source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 05c82f646c422e853d9dc39cf471ab44517646d9
+          path: gridcraft-source
+          persist-credentials: false
+      - name: Check out the pinned build fonts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Install desktop dependencies and the existing Rust toolchain
+        run: |
+          sudo apt-get update -qq
+          packages=(
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev
+            libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev
+            mesa-vulkan-drivers libgl1-mesa-dri xvfb xauth xdotool x11-utils openbox
+            dbus-daemon dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0
+          )
+          sudo apt-get install -y -qq "${packages[@]}"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Build unmodified source and inspect the running Custom Sort dialog
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5627-target
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+          CRAFT_FONTS_REQUIRED: '1'
+          WGPU_BACKEND: vulkan
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          ACCESSIBILITY_ENABLED: '1'
+          LC_ALL: C.UTF-8
+        run: |
+          source_checkout="$GITHUB_WORKSPACE/gridcraft-source"
+          test "$(git -C "$source_checkout" rev-parse HEAD)" = 05c82f646c422e853d9dc39cf471ab44517646d9
+          test "$(git -C "$source_checkout" rev-parse 'HEAD^{tree}')" = 3f196f98432c738013df846252a5de8d53b56ab9
+          test "$(git -C "$CRAFT_FONTS_DIR" rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          git -C "$source_checkout" diff --exit-code HEAD --
+          (cd "$source_checkout" && cargo build --locked -p gridcraft -p gridcraft-cli)
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/gridcraft-5627-config"
+          export XDG_DATA_HOME="$RUNNER_TEMP/gridcraft-5627-data"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/gridcraft-5627-runtime"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" dbus-run-session -- bash -e <<'X11'
+          openbox --sm-disable >"$RUNNER_TEMP/gridcraft-5627-openbox.log" 2>&1 &
+          manager=$!
+          trap 'kill "$manager" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; then
+              break
+            fi
+            kill -0 "$manager"
+            sleep 0.25
+          done
+          xprop -root _NET_SUPPORTING_WM_CHECK | grep 'window id # 0x'
+          dbus-update-activation-environment DISPLAY XAUTHORITY XDG_CONFIG_HOME XDG_DATA_HOME ACCESSIBILITY_ENABLED
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+            --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
+          timeout 150s /usr/bin/python3 .github/validation/5627-sort-accessibility/sort_accessibility.py \
+            "$CARGO_TARGET_DIR/debug" "$RUNNER_TEMP/gridcraft-5627-proof"
+          X11
+      - name: Retain the scoped platform observation
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5627-sort-accessibility-05c82f6
+          path: ${{ runner.temp }}/gridcraft-5627-proof/sort-accessibility.json
+          if-no-files-found: warn
+          retention-days: 7
