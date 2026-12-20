@@ -1,0 +1,97 @@
+name: GridCraft 5121 Android keyboard diagnostic
+
+on:
+  push:
+    branches: [validation/5121-android-keyboard-ed99f550]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  android:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ANDROID_SERIAL: emulator-5554
+      PROBE: .github/validation/5121-android
+      ANDROID_IMAGE: system-images;android-35;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retrieve exact Web bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/yoriswind/gridcraft/actions/artifacts/17321159963/zip > "$RUNNER_TEMP/web.zip"
+          echo "5368794afc15f9495aa28a3fd659f89bc1b8a8e58d80530f9f3b9b768528e96b  $RUNNER_TEMP/web.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/web.zip" -d "$RUNNER_TEMP/gridcraft-web"
+          grep -Fx 'source=ed99f55012eb7e2b8f4182158a19dbb91e661f09' "$RUNNER_TEMP/gridcraft-web/source-verification.txt"
+          cp "$PROBE/ime-control.html" "$RUNNER_TEMP/gridcraft-web/"
+          mkdir "$RUNNER_TEMP/gridcraft-keyboard-results"
+      - name: Prepare Android emulator and test client
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' "$ANDROID_IMAGE"
+          avdmanager create avd --force --name gridcraft-keyboard --package "$ANDROID_IMAGE" --device pixel_6 </dev/null
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          tools="$sdk/build-tools/35.0.0"
+          platform="$sdk/platforms/android-35/android.jar"
+          apk="$RUNNER_TEMP/keyboard-apk"
+          mkdir -p "$apk/classes" "$apk/dex"
+          "$tools/aapt" package -f -M "$PROBE/AndroidManifest.xml" -I "$platform" -F "$apk/base.apk"
+          javac --release 8 -classpath "$platform" -d "$apk/classes" "$PROBE/ProbeActivity.java"
+          "$tools/d8" --min-api 30 --lib "$platform" --output "$apk/dex" "$apk/classes/org/gridcraft/keyboardprobe/"*.class
+          (cd "$apk/dex" && "$tools/aapt" add "$apk/base.apk" classes.dex)
+          "$tools/zipalign" -f 4 "$apk/base.apk" "$apk/aligned.apk"
+          keytool -genkeypair -keystore "$apk/ci.p12" -storepass ephemeral -alias probe -keyalg RSA -keysize 2048 -validity 2 -dname CN=GridCraftKeyboardProbe
+          "$tools/apksigner" sign --ks "$apk/ci.p12" --ks-pass pass:ephemeral --out "$apk/probe.apk" "$apk/aligned.apk"
+          "$tools/apksigner" verify "$apk/probe.apk"
+      - name: Calibrate actual Android keyboard and record GridCraft controls
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/gridcraft-keyboard-results"
+          echo '8dba6455ae9bb3df11b05c18ee9555119c5822f45e4eff85acaf03bed3adc94e  .github/validation/5121-web-ime-event-observer.js' | sha256sum --check
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/gridcraft-web" >"$out/server.log" 2>&1 &
+          server=$!
+          emulator -avd gridcraft-keyboard -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$server" "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 140 adb wait-for-device
+          deadline=$((SECONDS + 120))
+          until [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; do
+            kill -0 "$emulator_pid"
+            (( SECONDS < deadline ))
+            sleep 2
+          done
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell getprop ro.build.fingerprint >"$out/android-build.txt"
+          adb shell dumpsys webviewupdate >"$out/webview-provider.txt"
+          adb install "$RUNNER_TEMP/keyboard-apk/probe.apk"
+          adb reverse tcp:8765 tcp:8765
+          adb shell am start -W -n org.gridcraft.keyboardprobe/.ProbeActivity
+          pid="$(adb shell pidof org.gridcraft.keyboardprobe | tr -d '\r')"
+          [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+          adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
+          node --version
+          set +e
+          node "$PROBE/probe.mjs" "$out"
+          result=$?
+          adb shell dumpsys input_method >"$out/android-input-method.txt"
+          adb logcat -d -s AndroidRuntime chromium WebViewFactory >"$out/android-log.txt"
+          exit "$result"
+      - name: Retain Android screenshots and native keyboard evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5121-android-keyboard-ed99f550
+          path: ${{ runner.temp }}/gridcraft-keyboard-results/
+          if-no-files-found: warn
+          retention-days: 7
