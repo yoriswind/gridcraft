@@ -2,7 +2,7 @@ name: GridCraft 5121 Android keyboard diagnostic
 
 on:
   push:
-    branches: [validation/5121-android-keyboard-ed99f550-r3]
+    branches: [validation/5121-android-keyboard-ed99f550-r4]
 
 permissions:
   contents: read
@@ -30,6 +30,21 @@ jobs:
           unzip -q "$RUNNER_TEMP/web.zip" -d "$RUNNER_TEMP/gridcraft-web"
           grep -Fx 'source=ed99f55012eb7e2b8f4182158a19dbb91e661f09' "$RUNNER_TEMP/gridcraft-web/source-verification.txt"
           cp "$PROBE/ime-control.html" "$RUNNER_TEMP/gridcraft-web/"
+          echo '8dba6455ae9bb3df11b05c18ee9555119c5822f45e4eff85acaf03bed3adc94e  .github/validation/5121-web-ime-event-observer.js' | sha256sum --check
+          cp .github/validation/5121-web-ime-event-observer.js "$RUNNER_TEMP/gridcraft-web/5121-observer.js"
+          cp "$PROBE/retain-passive-ime.js" "$RUNNER_TEMP/gridcraft-web/5121-retain-passive-ime.js"
+          python3 - "$RUNNER_TEMP/gridcraft-web" <<'PY'
+          from pathlib import Path
+          import sys
+          web = Path(sys.argv[1])
+          index = (web / 'index.html').read_text()
+          assert index.count('<head>') == 1
+          observer = '<script src="/5121-observer.js"></script>'
+          treatment = '<script src="/5121-retain-passive-ime.js"></script>'
+          for name, scripts in [('ready-probe.html', observer), ('hint-probe.html', observer + treatment)]:
+              with (web / name).open('x') as page:
+                  page.write(index.replace('<head>', '<head>' + scripts, 1))
+          PY
           mkdir "$RUNNER_TEMP/gridcraft-keyboard-results"
       - name: Prepare Android emulator and test client
         shell: bash
@@ -63,7 +78,6 @@ jobs:
         shell: bash
         run: |
           out="$RUNNER_TEMP/gridcraft-keyboard-results"
-          echo '8dba6455ae9bb3df11b05c18ee9555119c5822f45e4eff85acaf03bed3adc94e  .github/validation/5121-web-ime-event-observer.js' | sha256sum --check
           python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/gridcraft-web" >"$out/server.log" 2>&1 &
           server=$!
           emulator -avd gridcraft-keyboard -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
@@ -102,7 +116,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gridcraft-5121-android-keyboard-ed99f550-r3
+          name: gridcraft-5121-android-keyboard-ed99f550-r4
           path: ${{ runner.temp }}/gridcraft-keyboard-results/
           if-no-files-found: warn
           retention-days: 7
