@@ -1,0 +1,55 @@
+name: GridCraft 5685 focused controls
+on:
+  push:
+    branches: [validation/5685-tbill-161e6844]
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 161e68448e0e46a6b043e5298a66ecb5b4e47c48
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify source and install dependencies
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = 161e68448e0e46a6b043e5298a66ecb5b4e47c48
+          test "$(git rev-parse HEAD^)" = 894b418bf24f4366c83e35a964567c876cfe6df1
+          test "$(git rev-parse 'HEAD^{tree}')" = 0069ea4d6c0b3e50e00d27f6f74350a38d6c5187
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts-input" >> "$GITHUB_ENV"
+          echo 'CRAFT_FONTS_REQUIRED=1' >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Demonstrate the reported failure with the previous implementation
+        run: |
+          for path in crates/functions/src/financial/securities.rs; do git show "HEAD^:$path" > "$path"; done
+          rc=0
+          cargo test --locked -p gridcraft-functions --lib tbill_annual_maturity_limit > negative.log 2>&1 || rc=$?
+          tail -38 negative.log
+          test "$rc" = 101
+          grep -Fx 'test financial::tests::tbill_annual_maturity_limit ... FAILED' negative.log
+      - name: Check the corrected source and related controls
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          set -o pipefail
+          for path in crates/functions/src/financial/securities.rs; do git show "HEAD:$path" > "$path"; done
+          git diff --exit-code HEAD
+          cargo test --locked -p gridcraft-functions --lib tbill | tee positive.log
+          for name in financial::tests::tbill_annual_maturity_limit financial::tests::tbill_zero_price_discount_boundary_matches_excel financial::tests::tbilleq_366_day_leap_year_matches_excel; do grep -Fx "test $name ... ok" positive.log; done
