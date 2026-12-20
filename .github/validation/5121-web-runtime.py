@@ -223,13 +223,20 @@ def controls(server_port, report, pointer_released):
                     const agent = document.activeElement;
                     const trace = window.retentionTrace = [];
                     const record = event => trace.push({
-                        event, ms: performance.now(), active: document.activeElement.tagName
+                        event, ms: performance.now(), active: document.activeElement.tagName,
+                        trigger: window.event?.type ?? null
                     });
+                    let beforeKey = true;
+                    window.addEventListener("keydown", () => { beforeKey = false; },
+                                            {capture: true, once: true});
+                    const guard = () => beforeKey && document.activeElement === agent &&
+                        window.retentionMode === "retain through tap";
                     const during = type => window.event?.type === type &&
                         window.event.target === canvas && document.activeElement === agent;
                     const focus = canvas.focus.bind(canvas);
                     canvas.focus = (...args) => {
-                        if (during("pointerup") && window.retentionMode !== "baseline") {
+                        record("canvas focus call");
+                        if (guard() || (during("pointerup") && window.retentionMode !== "baseline")) {
                             record("skipped canvas focus");
                             return;
                         }
@@ -237,7 +244,8 @@ def controls(server_port, report, pointer_released):
                     };
                     const blur = agent.blur.bind(agent);
                     agent.blur = () => {
-                        if (during("touchend") && window.retentionMode === "pointer and touch") {
+                        record("agent blur call");
+                        if (guard()) {
                             record("skipped input blur");
                             return;
                         }
@@ -254,8 +262,11 @@ def controls(server_port, report, pointer_released):
                         record("pointerup");
                         void fetch("/_gridcraft_ime_pointer_released", {method: "POST"});
                     }, {capture: true, once: true});
-                    document.addEventListener("touchend", () => record("touchend"),
-                                              {capture: true, once: true});
+                    for (const type of ["touchend", "mousedown", "focusout", "focusin"]) {
+                        window.addEventListener(type, () => {
+                            if (beforeKey) record(type);
+                        }, {capture: true});
+                    }
                 })()""")
 
                 def type_at_focus():
@@ -302,8 +313,10 @@ def controls(server_port, report, pointer_released):
                 assert "pointerup" in trace and "touchend" in trace, trace
                 if retention != "baseline":
                     assert "skipped canvas focus" in trace, trace
-                if retention == "pointer and touch":
+                if retention == "retain through tap":
                     assert "skipped input blur" in trace, trace
+                    assert first_press["target"]["tag"] == "INPUT", result
+                    assert result["composed_once"], result
             report["ime"][mode] = result
             return
         if not coarse:
@@ -337,7 +350,7 @@ def controls(server_port, report, pointer_released):
             assert report["ime_controls_exact"], "Trusted fine-pointer and deliberate-editor controls must pass"
             run(True, keep_passive_input=True)
             run(True, keep_passive_input=True, input_hint="none")
-            for retention in ("baseline", "pointer", "pointer and touch"):
+            for retention in ("baseline", "pointer", "retain through tap"):
                 run(True, keep_passive_input=True, input_hint="none", retention=retention)
             settled = report["ime"]["coarse kept input with hint"]
             assert settled["committed"] == "\ud55c" and witnessed_first_syllable(settled["witness"]), "The settled hint control must pass"
