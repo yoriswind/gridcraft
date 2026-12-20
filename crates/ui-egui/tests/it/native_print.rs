@@ -6,6 +6,49 @@ use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
+fn baseline_quick_print_submits_displayed_note_before_backstage() {
+    for native in [false, true] {
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Services::default());
+        let jobs = Rc::new(RefCell::new(Vec::new()));
+        let observed = jobs.clone();
+        if native {
+            app.printing.printers.push(Printer::new("Synthetic queue").is_default(true));
+            app.run("ui.printSettings", json!({"printer": "Synthetic queue"})).unwrap();
+            app.services.print_native = Some(Box::new(move |bytes, _| {
+                observed.borrow_mut().push(bytes);
+                let (sender, receiver) = std::sync::mpsc::channel();
+                sender.send(Ok("synthetic job".into())).unwrap();
+                receiver
+            }));
+        } else {
+            app.services.print = Some(Box::new(move |bytes| observed.borrow_mut().push(bytes.to_vec())));
+        }
+        app.run("cell.set", json!({"cell": "A1", "input": "Worksheet body 93"})).unwrap();
+        app.run("review.newNote", json!({"cell": "A1", "text": "Displayed note 37", "author": "Fixture"})).unwrap();
+        app.run("review.showNote", json!({"cell": "A1"})).unwrap();
+        let doc = app.session.active_mut().unwrap();
+        std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().print.note_print_mode = Some(gridcraft_engine::model::NotePrintMode::AsDisplayed);
+        assert_eq!(app.run("file.printPreview", json!({})).unwrap()["displayedNotesOmitted"], true);
+
+        for note_expected in [true, false] {
+            gridcraft_ui_egui::ribbon::shortcut(&mut app, egui::Key::P, egui::Modifiers::CTRL);
+            assert!(app.backstage.is_none(), "the direct shortcut did not open Print settings");
+            {
+                let observed = jobs.borrow();
+                let pdf = String::from_utf8_lossy(observed.last().expect("the fake service received a PDF"));
+                assert!(pdf.contains("(Worksheet body 93) Tj"));
+                assert_eq!(pdf.contains("(Displayed note 37) Tj"), note_expected, "native adapter: {native}");
+            }
+            app.poll_printing(&egui::Context::default());
+            app.run("review.showNote", json!({"cell": "A1"})).unwrap();
+        }
+        assert_eq!(jobs.borrow().len(), 2);
+    }
+}
+
+#[test]
 /// Opening settings and exporting do not spool; a configured native print submits its settings, and a spool error is reported.
 fn native_print_uses_selected_settings_and_reports_spool_errors() {
     let mut session = Session::new();

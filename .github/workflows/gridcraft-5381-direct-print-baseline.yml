@@ -1,0 +1,49 @@
+name: GridCraft 5381 direct print baseline
+
+on:
+  push:
+    branches: [validation/5381-direct-print-baseline-610f8b08]
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Observe Quick Print with synthetic native and browser print services
+        shell: bash
+        run: |
+          source=610f8b08361e6ce09b83f76b561786fb18169fbe
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git rev-parse "$source^{tree}")" = f8d6b80a30ea7d5be1479d20842df99605002cd5
+          test -z "$(git diff --name-only "$source" HEAD -- crates ':!crates/ui-egui/tests/it/native_print.rs' Cargo.toml Cargo.lock)"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_PROFILE_TEST_DEBUG=0
+          name=native_print::baseline_quick_print_submits_displayed_note_before_backstage
+          cargo test --locked -p gridcraft-ui-egui --test it "$name" -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/direct-print.log"
+          grep -F "test $name ... ok" "$RUNNER_TEMP/direct-print.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: gridcraft-5381-direct-print-baseline
+          path: ${{ runner.temp }}/direct-print.log
+          if-no-files-found: warn
+          retention-days: 7
