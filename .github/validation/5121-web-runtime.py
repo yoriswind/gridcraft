@@ -1,8 +1,9 @@
 """Exercise the published artifact in Chromium without claiming a physical IME trial."""
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 import json
@@ -15,8 +16,20 @@ import time
 
 
 class LoopbackFiles(SimpleHTTPRequestHandler):
+    def __init__(self, *args, canvas_focused, **kwargs):
+        self.canvas_focused = canvas_focused
+        super().__init__(*args, **kwargs)
+
     def log_message(self, *_):
         pass
+
+    def do_POST(self):
+        if self.path != "/_gridcraft_ime_canvas_focused":
+            self.send_error(404)
+            return
+        self.canvas_focused.set()
+        self.send_response(204)
+        self.end_headers()
 
 
 def wait_for(probe, label, seconds=20):
@@ -55,7 +68,7 @@ def witnessed_first_syllable(witness):
     return "\ud55c" in witness["trusted_preedit"] and witness["trusted_insert_text"] == ["\ud55c"]
 
 
-def controls(server_port, report):
+def controls(server_port, report, canvas_focused):
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
         raise RuntimeError("The hosted runner has no supported Chromium binary")
@@ -108,10 +121,10 @@ def controls(server_port, report):
     def cell():
         return evaluate("window.gridcraft.docInspect().then(v => v.activeCell)")
 
-    def native(*keys):
+    def native(*keys, delay_ms=170):
         active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=5).strip()
         assert active == report["ime_chrome_window"], "The calibrated Chromium window lost X11 focus"
-        subprocess.run(["xdotool", "key", "--clearmodifiers", "--delay", "170", *keys], check=True, timeout=8)
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "--delay", str(delay_ms), *keys], check=True, timeout=8)
 
     def calibrate():
         cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/ime-control.html")
@@ -146,13 +159,13 @@ def controls(server_port, report):
         cdp("Emulation.setDeviceMetricsOverride", width=1024, height=768, deviceScaleFactor=1, mobile=coarse)
         cdp("Emulation.setTouchEmulationEnabled", enabled=coarse, maxTouchPoints=1)
 
-    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None, tap_key_delay_ms=None):
+    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None, key_at_canvas_focus=False):
         mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
         if keep_passive_input:
             mode = "coarse kept input" if input_hint is None else "coarse kept input with hint"
         settled_mode = mode
-        if tap_key_delay_ms is not None:
-            mode = f"{mode} tap to key {tap_key_delay_ms}ms"
+        if key_at_canvas_focus:
+            mode = f"{mode} key at canvas focus"
         startup_coarse = coarse and not keep_passive_input
         emulate(startup_coarse)
         cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/index.html?webgl&profile={mode.replace(' ', '-')}")
@@ -180,7 +193,7 @@ def controls(server_port, report):
         x, y, _, _ = wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.grid)"), f"{mode} grid bounds")
         previous = cell()
         x, y = x + 93, y + 32
-        if tap_key_delay_ms is None:
+        if not key_at_canvas_focus:
             send_pointer(x, y, coarse)
             selected = wait_for(lambda: (now if (now := cell()) != previous else None), f"{mode} passive selection")
             expected_surface = "CANVAS" if startup_coarse else "INPUT"
@@ -200,10 +213,27 @@ def controls(server_port, report):
             if keep_passive_input:
                 assert evaluate(f"document.activeElement === {agent}"), "Passive selection lost its text agent"
                 assert start["active"]["inputMode"] == input_hint, start["active"]
-            if tap_key_delay_ms is not None:
-                send_pointer(x, y, coarse)
-                time.sleep(tap_key_delay_ms / 1000)
-            native("g", "k", "s", "Return")
+            if key_at_canvas_focus:
+                canvas_focused.clear()
+                evaluate("""document.addEventListener("focusin", function observedCanvas(event) {
+                    if (event.target.id !== "gridcraft_canvas") return;
+                    document.removeEventListener("focusin", observedCanvas, true);
+                    void fetch("/_gridcraft_ime_canvas_focused", {method: "POST"});
+                }, true)""")
+
+                def type_at_focus():
+                    if not canvas_focused.wait(5):
+                        raise RuntimeError("The tap did not transfer focus to the canvas")
+                    native("g", delay_ms=0)
+                    time.sleep(0.17)
+                    native("k", "s", "Return")
+
+                with ThreadPoolExecutor(max_workers=1) as keyboard:
+                    typed = keyboard.submit(type_at_focus)
+                    send_pointer(x, y, coarse)
+                    typed.result(timeout=15)
+            else:
+                native("g", "k", "s", "Return")
             time.sleep(0.5)
             draft = evaluate("window.gridcraft.uiInspect().then(v => v.editor?.text ?? null)")
             if draft is not None:
@@ -215,9 +245,9 @@ def controls(server_port, report):
             result = {"cell": selected, "draft": draft, "committed": evaluate(cell_value),
                       "first_key_target": first_press["target"],
                       "witness": hangul_witness(events)}
-            if tap_key_delay_ms is not None:
+            if key_at_canvas_focus:
                 prior_value = "window.gridcraft.execute('cell.get', {cell: " + json.dumps(previous) + "}).then(v => v.input)"
-                result.update({"requested_delay_ms": tap_key_delay_ms, "previous_cell": previous})
+                result["previous_cell"] = previous
                 result["previous_cell_value"] = evaluate(prior_value)
             report["ime"][mode] = result
             return
@@ -252,8 +282,7 @@ def controls(server_port, report):
             assert report["ime_controls_exact"], "Trusted fine-pointer and deliberate-editor controls must pass"
             run(True, keep_passive_input=True)
             run(True, keep_passive_input=True, input_hint="none")
-            for delay_ms in (0, 25, 60):
-                run(True, keep_passive_input=True, input_hint="none", tap_key_delay_ms=delay_ms)
+            run(True, keep_passive_input=True, input_hint="none", key_at_canvas_focus=True)
             settled = report["ime"]["coarse kept input with hint"]
             assert settled["committed"] == "\ud55c" and witnessed_first_syllable(settled["witness"]), "The settled hint control must pass"
             return
@@ -284,7 +313,9 @@ def main(bundle, output):
             driver = str(Path(driver_dir) / "chromedriver")
         if not driver:
             raise RuntimeError("The hosted runner has no ChromeDriver")
-        with ThreadingHTTPServer(("127.0.0.1", 0), partial(LoopbackFiles, directory=bundle)) as server:
+        canvas_focused = Event()
+        handler = partial(LoopbackFiles, directory=bundle, canvas_focused=canvas_focused)
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             with tempfile.TemporaryFile() as driver_log:
@@ -292,7 +323,7 @@ def main(bundle, output):
                                       stdout=driver_log, stderr=subprocess.STDOUT) as process:
                     try:
                         wait_for(lambda: webdriver("GET", "/status").get("ready"), "ChromeDriver", 12)
-                        controls(server.server_port, report)
+                        controls(server.server_port, report, canvas_focused)
                     finally:
                         process.terminate()
                         process.wait(timeout=8)
