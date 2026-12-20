@@ -1,0 +1,55 @@
+name: GridCraft 5683 focused controls
+on:
+  push:
+    branches: [validation/5683-spill-2562d948]
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2562d948f5a8a876bad823cba7e96b75605c77b5
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify source and install dependencies
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = 2562d948f5a8a876bad823cba7e96b75605c77b5
+          test "$(git rev-parse HEAD^)" = a373102c419b3ec164391d82e073b176e47fef03
+          test "$(git rev-parse 'HEAD^{tree}')" = bae584a1cb9285f7b65f5e7fddd3960d43c30396
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts-input" >> "$GITHUB_ENV"
+          echo 'CRAFT_FONTS_REQUIRED=1' >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Demonstrate the reported failure with the previous implementation
+        run: |
+          for path in crates/calc/src/recalc.rs crates/calc/src/recalc/saved_formulas.rs; do git show "HEAD^:$path" > "$path"; done
+          rc=0
+          cargo test --locked -p gridcraft-calc --lib numberstring_saved_scalar_does_not_replace_a_mixed_map_spill > negative.log 2>&1 || rc=$?
+          tail -38 negative.log
+          test "$rc" = 101
+          grep -Fx 'test tests::numberstring_saved_scalar_does_not_replace_a_mixed_map_spill ... FAILED' negative.log
+      - name: Check the corrected source and related controls
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          set -o pipefail
+          for path in crates/calc/src/recalc.rs crates/calc/src/recalc/saved_formulas.rs; do git show "HEAD:$path" > "$path"; done
+          git diff --exit-code HEAD
+          cargo test --locked -p gridcraft-functions -p gridcraft-calc --lib -- numberstring opt_in_ | tee positive.log
+          for name in tests::numberstring_saved_scalar_does_not_replace_a_mixed_map_spill tests::opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_array tests::numberstring_in_a_shared_lambda_resolves_names_on_the_calling_sheet tests::numberstring_in_a_defined_lambda_uses_saved_text_only_when_unavailable text::tests::numberstring_korean_amounts tests::numberstring_recalculates_korean_invoice tests::numberstring_retains_saved_text_only_for_unavailable_variants tests::numberstring_alias_keeps_the_custom_lambda_and_its_precedents; do grep -Fx "test $name ... ok" positive.log; done
