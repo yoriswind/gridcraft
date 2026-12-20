@@ -1,0 +1,67 @@
+name: GridCraft 5626 provider manual-hide compatibility
+
+on:
+  push:
+    branches: [validation/5626-provider-manual-hide-0cc65ec7]
+
+permissions:
+  contents: read
+
+jobs:
+  provider-controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/gridcraft
+          ref: 0cc65ec736afe85f14596ee4b255eb2716b06d3d
+          path: provider-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify the provider tree and run its existing row-provenance controls
+        shell: bash
+        run: |
+          consumer=7341738a1d2531c765564da4d7a1a6fb079e06e2
+          test "$(git rev-parse HEAD^)" = "$consumer"
+          test "$(git rev-parse "$consumer^{tree}")" = edd8b3d7cb4e910628783ff05fea57353da9a45d
+          test "$(git diff --name-only "$consumer" HEAD)" = .github/workflows/proof-5626-provider-manual-hide.yml
+          test "$(git -C provider-source rev-parse HEAD)" = 0cc65ec736afe85f14596ee4b255eb2716b06d3d
+          test "$(git -C provider-source rev-parse 'HEAD^{tree}')" = c33ce1ce8f1537b708e892650dcc564498e5d333
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_PROFILE_TEST_DEBUG=0
+          cd provider-source
+          cargo test --locked -p gridcraft-xlsx --lib a_manual_hide_inside_a_filter_span_keeps_its_owner -- --nocapture 2>&1 | tee "$RUNNER_TEMP/xlsx-manual-hide.log"
+          grep -E '^test .*a_manual_hide_inside_a_filter_span_keeps_its_owner \.\.\. ok$' "$RUNNER_TEMP/xlsx-manual-hide.log"
+          cargo test --locked -p gridcraft-engine --lib a_reopened_file_keeps_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/reopened-owner.log"
+          grep -E '^test .*a_reopened_file_keeps_(the_rows_hidden_by_hand_hidden|a_row_hidden_by_hand_when_a_filter_also_hides_it|an_outline_hidden_row_a_filter_also_hides) \.\.\. ok$' "$RUNNER_TEMP/reopened-owner.log" | sort -u | awk 'END { exit(NR != 3) }'
+          cargo test --locked -p gridcraft-engine --lib table_filter_off_keeps_rows_the_sheet_autofilter_excludes -- --nocapture 2>&1 | tee "$RUNNER_TEMP/retained-sheet-filter.log"
+          grep -E '^test .*table_filter_off_keeps_rows_the_sheet_autofilter_excludes \.\.\. ok$' "$RUNNER_TEMP/retained-sheet-filter.log"
+      - name: Retain the exact provider test output
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5626-provider-manual-hide-0cc65ec7
+          path: |
+            ${{ runner.temp }}/xlsx-manual-hide.log
+            ${{ runner.temp }}/reopened-owner.log
+            ${{ runner.temp }}/retained-sheet-filter.log
+          if-no-files-found: warn
+          retention-days: 7
