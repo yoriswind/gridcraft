@@ -1,0 +1,61 @@
+name: GridCraft 5381 stored note prefix proof
+
+# The paired workbooks are synthetic fixtures authored for the GridCraft note comparison.
+on:
+  push:
+    branches: [validation/5381-stored-note-prefix-3245830e]
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CRAFT_FONTS_REQUIRED: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify the repair with note tests and the paired XLSX exports
+        shell: bash
+        run: |
+          repair=3245830e6fa25c1a3776e9f80cf58fa53e8f69b3
+          test "$(git rev-parse HEAD^)" = "$repair"
+          test "$(git rev-parse "$repair^{tree}")" = a96fdfe0589bd9596c9e2b62a830258e2e409c61
+          test -z "$(git diff --name-only "$repair" HEAD -- crates Cargo.toml Cargo.lock)"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev poppler-utils
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/gridcraft-5381-target"
+          git diff-tree --no-commit-id --name-only -r "$repair" | xargs rustfmt --edition 2024 --config skip_children=true --check
+          cargo clippy --locked -p gridcraft-engine -p gridcraft-xlsx --all-targets -- -D warnings
+          for test in displayed_pdf_keeps_a_stored_note_prefix_without_adding_the_author pdf_prints_visible_legacy_notes_without_repaginating_the_sheet; do
+            name="cmd::print::tests::$test"
+            cargo test --locked -p gridcraft-engine --lib "$name" -- --exact --nocapture | tee "$RUNNER_TEMP/$test.log"
+            grep -F "test $name ... ok" "$RUNNER_TEMP/$test.log"
+          done
+          python3 .github/validation/5381-prefix/compare.py "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/.github/validation/5381-prefix" "$RUNNER_TEMP/gridcraft-5381-proof"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: gridcraft-5381-stored-prefix
+          path: |
+            ${{ runner.temp }}/gridcraft-5381-proof/
+            ${{ runner.temp }}/*note*.log
+          if-no-files-found: warn
+          retention-days: 7
