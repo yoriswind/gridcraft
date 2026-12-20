@@ -146,10 +146,13 @@ def controls(server_port, report):
         cdp("Emulation.setDeviceMetricsOverride", width=1024, height=768, deviceScaleFactor=1, mobile=coarse)
         cdp("Emulation.setTouchEmulationEnabled", enabled=coarse, maxTouchPoints=1)
 
-    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None):
+    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None, tap_key_delay_ms=None):
         mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
         if keep_passive_input:
             mode = "coarse kept input" if input_hint is None else "coarse kept input with hint"
+        settled_mode = mode
+        if tap_key_delay_ms is not None:
+            mode = f"{mode} tap to key {tap_key_delay_ms}ms"
         startup_coarse = coarse and not keep_passive_input
         emulate(startup_coarse)
         cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/index.html?webgl&profile={mode.replace(' ', '-')}")
@@ -177,11 +180,15 @@ def controls(server_port, report):
         x, y, _, _ = wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.grid)"), f"{mode} grid bounds")
         previous = cell()
         x, y = x + 93, y + 32
-        send_pointer(x, y, coarse)
-        selected = wait_for(lambda: (now if (now := cell()) != previous else None), f"{mode} passive selection")
-        expected_surface = "CANVAS" if startup_coarse else "INPUT"
-        wait_element(expected_surface, f"{mode} selected cell focus")
-        assert evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"), "Passive selection opened the cell editor"
+        if tap_key_delay_ms is None:
+            send_pointer(x, y, coarse)
+            selected = wait_for(lambda: (now if (now := cell()) != previous else None), f"{mode} passive selection")
+            expected_surface = "CANVAS" if startup_coarse else "INPUT"
+            wait_element(expected_surface, f"{mode} selected cell focus")
+            assert evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"), "Passive selection opened the cell editor"
+        else:
+            selected = report["selections"][settled_mode]
+            assert selected != previous, "The tap must target a different cell from startup"
         report["selections"][mode] = selected
         if os_ime:
             if explicit:
@@ -193,6 +200,9 @@ def controls(server_port, report):
             if keep_passive_input:
                 assert evaluate(f"document.activeElement === {agent}"), "Passive selection lost its text agent"
                 assert start["active"]["inputMode"] == input_hint, start["active"]
+            if tap_key_delay_ms is not None:
+                send_pointer(x, y, coarse)
+                time.sleep(tap_key_delay_ms / 1000)
             native("g", "k", "s", "Return")
             time.sleep(0.5)
             draft = evaluate("window.gridcraft.uiInspect().then(v => v.editor?.text ?? null)")
@@ -205,6 +215,10 @@ def controls(server_port, report):
             result = {"cell": selected, "draft": draft, "committed": evaluate(cell_value),
                       "first_key_target": first_press["target"],
                       "witness": hangul_witness(events)}
+            if tap_key_delay_ms is not None:
+                prior_value = "window.gridcraft.execute('cell.get', {cell: " + json.dumps(previous) + "}).then(v => v.input)"
+                result.update({"requested_delay_ms": tap_key_delay_ms, "previous_cell": previous})
+                result["previous_cell_value"] = evaluate(prior_value)
             report["ime"][mode] = result
             return
         if not coarse:
@@ -235,8 +249,13 @@ def controls(server_port, report):
                 and witnessed_first_syllable(report["ime"][mode]["witness"])
                 for mode in ("fine", "coarse explicit")
             )
+            assert report["ime_controls_exact"], "Trusted fine-pointer and deliberate-editor controls must pass"
             run(True, keep_passive_input=True)
             run(True, keep_passive_input=True, input_hint="none")
+            for delay_ms in (0, 25, 60):
+                run(True, keep_passive_input=True, input_hint="none", tap_key_delay_ms=delay_ms)
+            settled = report["ime"]["coarse kept input with hint"]
+            assert settled["committed"] == "\ud55c" and witnessed_first_syllable(settled["witness"]), "The settled hint control must pass"
             return
         run(True)
         run(False)
