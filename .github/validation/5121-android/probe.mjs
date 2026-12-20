@@ -116,12 +116,10 @@ async function grid(label, treatment) {
     await delay(500);
     const startup = await snapshot(label + "-startup");
     requireCondition(startup.browser.coarse && startup.browser.noHover, "The Android WebView lacks native coarse/no-hover media");
-    let [x, y] = await waitFor(label + " grid bounds", () => evaluate("window.gridcraft.uiInspect().then(v => v.grid)"));
-    x += 93;
-    y += 32;
+    const [x, y] = await waitFor(label + " grid bounds", () => evaluate("window.gridcraft.uiInspect().then(v => v.grid)"));
     const selection = () => evaluate("window.gridcraft.docInspect().then(v => v.activeCell)");
     const previous = await selection();
-    await tap(x, y);
+    await tap(x + 93, y + 32);
     await waitFor(label + " passive selection", async () => await selection() !== previous);
     requireCondition(await evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"),
                      "A passive tap opened the editor");
@@ -132,12 +130,15 @@ async function grid(label, treatment) {
                          "The diagnostic passive text agent was not focused with inputmode none");
         // Switch the hint before a deliberate edit gesture, as a future implementation must.
         await evaluate("document.querySelector('#gridcraft_canvas + input').setAttribute('inputmode','text')");
+        await snapshot(label + "-text-hint-before-edit");
     }
-    await tap(x, y);
-    await delay(65);
-    await tap(x, y);
-    await waitFor(label + " deliberate editor", () =>
-        evaluate("window.gridcraft.uiInspect().then(v => v.editor !== null)"));
+    // The prior run captured the formula bar on this emulator profile. Use a
+    // real Android tap at its center and verify the app reports formula-bar editing.
+    const screen = adb("shell", "wm", "size").toString();
+    requireCondition(screen.trim() === "Physical size: 1080x2400", "The formula-bar tap needs the recorded emulator dimensions");
+    adb("shell", "input", "tap", "780", "599");
+    await waitFor(label + " formula-bar editor", () =>
+        evaluate("window.gridcraft.uiInspect().then(v => v.editor?.formulaBar === true)"));
     await delay(1000);
     await snapshot(label + "-deliberate");
 }

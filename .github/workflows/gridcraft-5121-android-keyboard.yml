@@ -2,7 +2,7 @@ name: GridCraft 5121 Android keyboard diagnostic
 
 on:
   push:
-    branches: [validation/5121-android-keyboard-ed99f550-r4]
+    branches: [validation/5121-android-keyboard-ed99f550-r5]
 
 permissions:
   contents: read
@@ -116,7 +116,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gridcraft-5121-android-keyboard-ed99f550-r4
+          name: gridcraft-5121-android-keyboard-ed99f550-r5
           path: ${{ runner.temp }}/gridcraft-keyboard-results/
           if-no-files-found: warn
           retention-days: 7
