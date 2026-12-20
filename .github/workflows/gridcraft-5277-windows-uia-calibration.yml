@@ -1,0 +1,32 @@
+name: GridCraft 5277 synthetic Windows UI Automation calibration
+
+on:
+  push:
+    branches: [validation/5277-windows-uia-calibration-d3335224]
+
+permissions:
+  contents: read
+
+jobs:
+  calibration:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Check out the prepared probe and synthetic fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the exact probe and exercise two synthetic WPF windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python .github/validation/5277-windows/calibrate-uia.py "$env:RUNNER_TEMP/gridcraft-5277-uia-calibration"
+      - name: Retain only the synthetic UI Automation observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          path: ${{ runner.temp }}/gridcraft-5277-uia-calibration/windows-uia-calibration.json
+          name: gridcraft-5277-windows-uia-calibration
+          if-no-files-found: warn
+          retention-days: 7
