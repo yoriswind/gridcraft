@@ -1,0 +1,39 @@
+name: Reviewed shared Nextest ranker proof
+
+on:
+  push:
+    branches: [validation/445-shared-ranker-03143a87]
+
+permissions:
+  contents: read
+
+jobs:
+  ranker:
+    name: Exact reviewed Rust ranker tests
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-common-actions
+          ref: 03143a871ffbb22cbcb23da303286c973944fc3c
+          persist-credentials: false
+      - name: Bind the exact reviewed source and canonical workflow
+        run: |
+          test "$(git rev-parse HEAD)" = 03143a871ffbb22cbcb23da303286c973944fc3c
+          test "$(git rev-parse 'HEAD^{tree}')" = bc9d4a6942b431b0a4255a43e0093acef6aa5f6a
+          test "$(git rev-parse 'HEAD:.github/workflows/test-rank-nextest.yml')" = 086813502b8fab8c309bbca5be2eb7f9a00a4c6c
+          test -f actions/rank-nextest-tests/tests/it/main.rs
+          git diff --exit-code HEAD --
+      - name: Check the Rust ranker
+        working-directory: actions/rank-nextest-tests
+        run: |
+          timeout 180s rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+          export RUSTUP_TOOLCHAIN=1.100.0
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
