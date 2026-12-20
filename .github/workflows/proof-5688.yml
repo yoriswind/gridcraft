@@ -1,0 +1,106 @@
+name: GridCraft 5688 focused controls
+on:
+  push:
+    branches: [validation/5688-f9-b6129a96]
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b6129a96313cbef2c5b7266a4df29f8733eec7a2
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify source and install dependencies
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = b6129a96313cbef2c5b7266a4df29f8733eec7a2
+          test "$(git rev-parse HEAD^)" = 894b418bf24f4366c83e35a964567c876cfe6df1
+          test "$(git rev-parse 'HEAD^{tree}')" = 84b136da24a64bf737c0a2744de9df64bc761ef1
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts-input" >> "$GITHUB_ENV"
+          echo 'CRAFT_FONTS_REQUIRED=1' >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Force the old rebuild path and require the guard test to catch it
+        run: |
+          sed -i 's/let reuse = self.matches_snapshot(wb);/let reuse = false;/' crates/calc/src/recalc.rs
+          rc=0
+          cargo test --locked -p gridcraft-calc --lib calculate_now_reuses_only_a_matching_graph > negative.log 2>&1 || rc=$?
+          tail -28 negative.log
+          test "$rc" = 101
+          grep -F 'calculate_now_reuses_only_a_matching_graph ... FAILED' negative.log
+      - name: Check the guard, engine behavior, manual edits and name controls
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          set -o pipefail
+          git show HEAD:crates/calc/src/recalc.rs > crates/calc/src/recalc.rs
+          git diff --exit-code HEAD
+          cargo test --locked -p gridcraft-engine -p gridcraft-calc --lib --no-fail-fast -- calculate_now_ manual_mode name_recalc:: | tee positive.log
+          grep -F 'calculate_now_reuses_only_a_matching_graph ... ok' positive.log
+          grep -F 'calculate_now_matches_a_rebuild_after_manual_inputs_and_changes_to_the_graph ... ok' positive.log
+      - name: Compare identical manual cell edits on the parent and candidate
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD
+          example=crates/engine/examples/gridcraft_f9_observation.rs
+          test ! -e "$example"
+          mkdir -p crates/engine/examples
+          cat > "$example" <<'GRIDCRAFT'
+          use gridcraft_core::{CellRef, Value};
+          use gridcraft_engine::Session;
+          use serde_json::json;
+          use std::time::Instant;
+          
+          fn main() {
+              let mut s = Session::new();
+              s.new_workbook();
+              let rows = 30000u32;
+              s.execute("formulas.calculationOptions", json!({"mode":"manual"})).unwrap();
+              s.execute("cell.set", json!({"cell":"A1","input":"1"})).unwrap();
+              s.execute("cell.set", json!({"cell":"B1","input":"=$A$1*2+1"})).unwrap();
+              s.execute("edit.fillDown", json!({"range":format!("B1:B{rows}")})).unwrap();
+              let mut micros = Vec::new();
+              for round in 1..=14 {
+                  let value = round + 1;
+                  s.execute("cell.set", json!({"cell":"A1","input":value.to_string()})).unwrap();
+                  let started = Instant::now();
+                  let result = s.execute("formulas.calculateNow", json!({})).unwrap();
+                  let elapsed = started.elapsed().as_micros();
+                  assert_eq!(result["cells"], rows);
+                  let sheet = s.active().unwrap().wb.active().unwrap();
+                  for r in 0..rows {
+                      assert_eq!(sheet.value(CellRef::new(r, 1)), Value::Number((value * 2 + 1) as f64));
+                  }
+                  if round > 3 { micros.push(elapsed); }
+              }
+              println!("verified {rows} results per edit, 3 warmups plus 11 F9 samples (us): {micros:?}");
+              micros.sort_unstable();
+              println!("F9 median us: {}", micros[micros.len()/2]);
+          }
+          GRIDCRAFT
+          git restore --source=HEAD^ --worktree -- crates
+          git diff --exit-code HEAD^ -- crates
+          cargo build --locked --profile test -p gridcraft-engine --example gridcraft_f9_observation
+          cp target/debug/examples/gridcraft_f9_observation /tmp/f9-parent
+          git restore --source=HEAD --worktree -- crates
+          git diff --exit-code HEAD
+          cargo build --locked --profile test -p gridcraft-engine --example gridcraft_f9_observation
+          cp target/debug/examples/gridcraft_f9_observation /tmp/f9-head
+          for version in parent head head parent; do echo "$version"; "/tmp/f9-$version"; done
