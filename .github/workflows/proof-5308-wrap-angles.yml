@@ -1,0 +1,94 @@
+name: GridCraft 5308 paired grid and PDF angle controls
+
+on:
+  push:
+    branches: [validation/5308-all-angle-wrap-5d238fc5]
+
+permissions:
+  contents: read
+
+jobs:
+  pdf-controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/gridcraft
+          ref: e8802f871dec840f1d91019ee7622fca5efb73ea
+          path: gridcraft-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Check diagonal PDF wrap behavior and grid controls
+        run: |
+          source="$GITHUB_WORKSPACE/gridcraft-source"
+          evidence="$RUNNER_TEMP/5308-pdf-controls"
+          patch="$evidence/pdf-controls.patch"
+          mkdir -p "$evidence"
+          base64 --decode "$GITHUB_WORKSPACE/.github/validation/5308/pdf-controls.patch.b64" >"$patch"
+          echo "edda6af72c7ade1b66cae2d2b8bb41b2753d831c1840d7da36e5eed8d6c26e6b  $patch" | sha256sum --check
+          test "$(git -C "$source" rev-parse HEAD)" = e8802f871dec840f1d91019ee7622fca5efb73ea
+          test "$(git -C "$source" rev-parse 'HEAD^{tree}')" = ec043c8fbda4339adaa05bf7de2a6e46fc769fd7
+          test "$(git -C "$source" rev-parse HEAD:crates/engine/src/cmd/print/text.rs)" = 42290a1589ca5b1368eaf91309eb579f39d02a7e
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/gridcraft-5308-target"
+          export CARGO_PROFILE_TEST_DEBUG=0
+          cd "$source"
+          set -o pipefail
+          git apply --check --whitespace=error-all "$patch"
+          git apply --index --whitespace=error-all --include=crates/engine/src/cmd/print/tests.rs --include=crates/ui-egui/tests/it/text_overflow_scroll.rs "$patch"
+          git diff --cached --name-only | tee "$evidence/test-only.log"
+          test "$(wc -l <"$evidence/test-only.log")" = 2
+          expect_failure() {
+            local log=$1 selector=$2 message=$3 rc=0
+            shift 3
+            cargo test --locked "$@" -- --exact "$selector" >"$evidence/$log.log" 2>&1 || rc=$?
+            tail -n 25 "$evidence/$log.log"
+            test "$rc" = 101
+            grep -F "test $selector ... FAILED" "$evidence/$log.log"
+            grep -F "$message" "$evidence/$log.log"
+          }
+          expect_failure old-pdf cmd::print::tests::wrap_text_confines_diagonal_values_to_their_pdf_cells 'diagonal Wrap Text confines TRUE' -p gridcraft-engine --lib
+          expect_failure old-grid text_overflow_scroll::wrap_text_confines_diagonal_values_to_their_grid_cells 'only unwrapped TRUE can spill from A4' -p gridcraft-ui-egui --test it
+          git apply --index --whitespace=error-all --include=crates/engine/src/cmd/print/text.rs --include=crates/ui-egui/src/grid/quadrant.rs "$patch"
+          git diff --cached --check
+          git write-tree | tee "$evidence/tree.log"
+          grep -Fx b2350e58ac397c0e7eafcb13014524fd20a736d4 "$evidence/tree.log"
+          pdf=(
+            cmd::print::tests::wrap_text_confines_diagonal_values_to_their_pdf_cells
+            cmd::print::tests::wrapped_booleans_and_errors_stay_inside_their_pdf_cells
+            cmd::print::tests::rotated_wrapped_general_uses_row_height_and_region_in_pdf
+            cmd::print::tests::center_across_spans_following_empty_center_across_cells
+          )
+          grid=(
+            text_overflow_scroll::wrapped_booleans_and_errors_stay_inside_their_grid_cells
+            text_overflow_scroll::wrap_text_confines_diagonal_values_to_their_grid_cells
+          )
+          cargo test --locked -p gridcraft-engine --lib -- --exact "${pdf[@]}" | tee "$evidence/pdf.log"
+          for name in "${pdf[@]}"; do grep -Fx "test $name ... ok" "$evidence/pdf.log"; done
+          cargo test --locked -p gridcraft-ui-egui --test it -- --exact "${grid[@]}" | tee "$evidence/grid.log"
+          for name in "${grid[@]}"; do grep -Fx "test $name ... ok" "$evidence/grid.log"; done
+          git diff --exit-code
+      - name: Retain controls evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5308-all-angle-wrap-5d238fc5
+          path: ${{ runner.temp }}/5308-pdf-controls/*.log
+          if-no-files-found: warn
+          retention-days: 7
