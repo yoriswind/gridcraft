@@ -1,0 +1,58 @@
+name: GridCraft 5250 close-save regression controls
+
+on:
+  push:
+    branches: [validation/5250-close-save-controls-57a8ed93]
+
+permissions:
+  contents: read
+
+jobs:
+  close-save:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the exact Ready source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 57a8ed9302a864255f2528460981bcae39b51541
+          fetch-depth: 2
+          path: gridcraft-source
+          persist-credentials: false
+      - name: Check out the source workflow's font input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Prepare locked Rust build and UI test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Run Ready tests and both isolated negative controls
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5250-test-target
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_BUILD_JOBS: '4'
+          CARGO_INCREMENTAL: '0'
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+          CRAFT_FONTS_REQUIRED: '1'
+        run: |
+          python3 .github/validation/5250-close-save-controls.py gridcraft-source "$RUNNER_TEMP/gridcraft-5250-proof"
+      - name: Retain exact tree seals and control results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5250-close-save-controls-57a8ed93
+          path: ${{ runner.temp }}/gridcraft-5250-proof/
+          if-no-files-found: warn
+          retention-days: 7
