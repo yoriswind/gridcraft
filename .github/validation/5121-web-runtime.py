@@ -44,12 +44,16 @@ def controls(server_port, report):
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
         raise RuntimeError("The hosted runner has no supported Chromium binary")
+    os_ime = os.environ.get("GRIDCRAFT_IBUS_DIAGNOSTIC") == "1"
+    chrome_args = [
+        "--ozone-platform=x11", "--window-size=1120,980", "--enable-unsafe-swiftshader",
+        "--disable-background-networking", "--disable-sync", "--no-first-run",
+    ]
+    if os_ime:
+        chrome_args.append("--gtk-version=3")
     session = webdriver("POST", "/session", {"capabilities": {"alwaysMatch": {
         "browserName": "chrome",
-        "goog:chromeOptions": {"binary": chrome, "args": [
-            "--ozone-platform=x11", "--window-size=1120,980", "--enable-unsafe-swiftshader",
-            "--disable-background-networking", "--disable-sync", "--no-first-run",
-        ]},
+        "goog:chromeOptions": {"binary": chrome, "args": chrome_args},
     }}})
     base = f"/session/{session['sessionId']}"
     report["chromium"] = session["capabilities"]["browserVersion"]
@@ -89,11 +93,37 @@ def controls(server_port, report):
     def cell():
         return evaluate("window.gridcraft.docInspect().then(v => v.activeCell)")
 
-    def run(coarse):
-        mode = "coarse" if coarse else "fine"
+    def native(*keys):
+        active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=5).strip()
+        assert active == report["ime_chrome_window"], "The calibrated Chromium window lost X11 focus"
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "--delay", "170", *keys], check=True, timeout=8)
+
+    def calibrate():
+        cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/ime-control.html")
+        wait_for(lambda: evaluate("Boolean(document.getElementById('probe') && window.gridcraftImeEvidence)"),
+                 "plain Chromium input")
+        matches = subprocess.check_output(
+            ["xdotool", "search", "--onlyvisible", "--name", "GridCraft OS IME Probe"],
+            text=True, timeout=5,
+        ).split()
+        assert len(matches) == 1, matches
+        report["ime_chrome_window"] = matches[0]
+        subprocess.run(["xdotool", "windowactivate", "--sync", matches[0]], check=True, timeout=8)
+        evaluate("document.getElementById('probe').focus()")
+        native("g", "k", "s", "Return")
+        time.sleep(0.4)
+        result = snapshot("IBus calibration in plain HTML input")
+        text = evaluate("document.getElementById('probe').value")
+        report["plain_input"] = text
+        assert text == "\ud55c", f"The Chromium/IBus calibration produced {text!r}"
+        assert any(e.get("type") == "compositionend" and e.get("trusted") and e.get("data") == "\ud55c"
+                   for e in result["events"]), "The calibration lacked a trusted Hangul composition"
+
+    def run(coarse, explicit=False):
+        mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
         cdp("Emulation.setDeviceMetricsOverride", width=1024, height=768, deviceScaleFactor=1, mobile=coarse)
         cdp("Emulation.setTouchEmulationEnabled", enabled=coarse, maxTouchPoints=1)
-        cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/index.html?webgl&profile={mode}")
+        cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/index.html?webgl&profile={mode.replace(' ', '-')}")
         wait_for(
             lambda: evaluate("Boolean(window.gridcraftImeEvidence && typeof window.gridcraft?.execute === 'function' && !document.getElementById('gridcraft_loading'))"),
             f"{mode} startup", 50,
@@ -104,7 +134,7 @@ def controls(server_port, report):
         ), start
         assert start["events"][0]["label"] == "before app startup", start
         if coarse:
-            wait_element("CANVAS", "coarse startup settled")
+            wait_element("CANVAS", f"{mode} startup settled")
         x, y, _, _ = wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.grid)"), f"{mode} grid bounds")
         previous = cell()
         x, y = x + 93, y + 32
@@ -114,6 +144,26 @@ def controls(server_port, report):
         wait_element(expected_surface, f"{mode} selected cell focus")
         assert evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"), "Passive selection opened the cell editor"
         report["selections"][mode] = selected
+        if os_ime:
+            if explicit:
+                native("F2")
+                wait_element("INPUT", "coarse deliberate editor focus")
+            cell_value = "window.gridcraft.execute('cell.get', {cell: " + json.dumps(selected) + "}).then(v => v.input)"
+            assert evaluate(cell_value) in ("", None), "The IME test cell must start blank"
+            start = snapshot(f"{mode} before native keys")
+            native("g", "k", "s", "Return")
+            time.sleep(0.5)
+            draft = evaluate("window.gridcraft.uiInspect().then(v => v.editor?.text ?? null)")
+            if draft is not None:
+                native("Return")
+                wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"), "commit editor")
+            end = snapshot(f"{mode} after native keys")
+            events = end["events"][max(0, len(start["events"]) - 1):]
+            result = {"cell": selected, "draft": draft, "committed": evaluate(cell_value),
+                      "trusted_composition_end": [e.get("data") for e in events
+                                                  if e.get("type") == "compositionend" and e.get("trusted")]}
+            report["ime"][mode] = result
+            return
         if not coarse:
             return
         send_key("F2", 113)
@@ -131,6 +181,16 @@ def controls(server_port, report):
     try:
         observer = Path(__file__).with_name("5121-web-ime-event-observer.js").read_text(encoding="utf-8")
         cdp("Page.addScriptToEvaluateOnNewDocument", source=observer)
+        if os_ime:
+            report["ime"] = {}
+            calibrate()
+            run(False)
+            run(True)
+            run(True, explicit=True)
+            report["ime_controls_exact"] = all(report["ime"][mode]["committed"] == "\ud55c" and
+                                               report["ime"][mode]["trusted_composition_end"] == ["\ud55c"]
+                                               for mode in ("fine", "coarse explicit"))
+            return
         run(True)
         run(False)
     except Exception:
@@ -147,6 +207,12 @@ def main(bundle, output):
     report = {"source": "ed99f55012eb7e2b8f4182158a19dbb91e661f09", "build_artifact": 17321159963,
               "physical_ime": "pending", "states": {}, "selections": {}}
     try:
+        if os.environ.get("GRIDCRAFT_IBUS_DIAGNOSTIC") == "1":
+            report["ime_scope"] = "Linux X11 keyboard events, IBus Hangul, and Chromium. Coarse pointer is emulated."
+            (bundle / "ime-control.html").write_text(
+                "<!doctype html><meta charset=utf-8><title>GridCraft OS IME Probe</title>"
+                "<label>Hangul calibration <input id=probe></label>", encoding="utf-8",
+            )
         driver = shutil.which("chromedriver")
         if not driver and (driver_dir := os.environ.get("CHROMEWEBDRIVER")):
             driver = str(Path(driver_dir) / "chromedriver")

@@ -1,0 +1,61 @@
+name: GridCraft 5121 OS Hangul composition diagnostic
+
+on:
+  push:
+    branches: [validation/5121-ibus-hangul-ed99f550]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  browser:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retrieve the exact verified Web bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/yoriswind/gridcraft/actions/artifacts/17321159963/zip > "$RUNNER_TEMP/web.zip"
+          echo "5368794afc15f9495aa28a3fd659f89bc1b8a8e58d80530f9f3b9b768528e96b  $RUNNER_TEMP/web.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/web.zip" -d "$RUNNER_TEMP/gridcraft-web"
+          grep -Fx 'source=ed99f55012eb7e2b8f4182158a19dbb91e661f09' "$RUNNER_TEMP/gridcraft-web/source-verification.txt"
+      - name: Install the hosted X11 and Hangul input method dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth xdotool openbox dbus-daemon ibus ibus-gtk3 ibus-hangul fonts-noto-cjk
+      - name: Calibrate the native input method and record the browser behavior
+        env:
+          GTK_IM_MODULE: ibus
+          XMODIFIERS: '@im=ibus'
+          GRIDCRAFT_IBUS_DIAGNOSTIC: '1'
+        run: |
+          echo '8dba6455ae9bb3df11b05c18ee9555119c5822f45e4eff85acaf03bed3adc94e  .github/validation/5121-web-ime-event-observer.js' | sha256sum --check
+          xvfb-run -a --server-args="-screen 0 1280x1000x24" dbus-run-session -- bash -e <<'IME'
+          openbox --sm-disable >"$RUNNER_TEMP/gridcraft-5121-openbox.log" 2>&1 &
+          manager=$!
+          trap 'ibus exit >/dev/null 2>&1 || true; kill "$manager" 2>/dev/null || true' EXIT
+          gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode hangul
+          ibus-daemon --daemonize --xim
+          for attempt in {1..40}; do
+            if ibus engine hangul 2>/dev/null && ibus engine | grep -Fx hangul; then
+              break
+            fi
+            sleep 0.25
+          done
+          ibus engine | grep -Fx hangul
+          python3 .github/validation/5121-web-runtime.py "$RUNNER_TEMP/gridcraft-web" "$RUNNER_TEMP/ime-runtime.json"
+          IME
+      - name: Retain the observed event and commit trace
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-ibus-hangul-5121-ed99f550
+          path: ${{ runner.temp }}/ime-runtime.json
+          if-no-files-found: warn
+          retention-days: 7
