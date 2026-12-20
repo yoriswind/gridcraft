@@ -1,0 +1,56 @@
+name: GridCraft 5626 protected Filter By baseline
+
+on:
+  push:
+    branches: [validation/5626-protected-clear-7341738]
+
+permissions:
+  contents: read
+
+jobs:
+  filter-by:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify production source and characterize the protected clear
+        shell: bash
+        run: |
+          base=7341738a1d2531c765564da4d7a1a6fb079e06e2
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = edd8b3d7cb4e910628783ff05fea57353da9a45d
+          test "$(git diff --name-only "$base" HEAD)" = $'.github/workflows/proof-5626-protected-clear.yml\ncrates/engine/src/cmd/data/tests.rs'
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_PROFILE_TEST_DEBUG=0
+          rustfmt --edition 2024 --config skip_children=true --check crates/engine/src/cmd/data/tests.rs
+          cargo test --locked -p gridcraft-engine --lib cmd::data::tests::protected_live_column_clear_baseline -- --exact --nocapture | tee "$RUNNER_TEMP/protected-clear-baseline.log"
+          grep -F 'test cmd::data::tests::protected_live_column_clear_baseline ... ok' "$RUNNER_TEMP/protected-clear-baseline.log"
+          cargo test --locked -p gridcraft-engine --lib cmd::data::tests::clearing_live_table_column_removes_only_its_saved_criterion -- --exact | tee "$RUNNER_TEMP/unprotected-clear-control.log"
+          grep -F 'test cmd::data::tests::clearing_live_table_column_removes_only_its_saved_criterion ... ok' "$RUNNER_TEMP/unprotected-clear-control.log"
+      - name: Retain the focused observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5626-protected-clear-baseline-7341738
+          path: |
+            ${{ runner.temp }}/protected-clear-baseline.log
+            ${{ runner.temp }}/unprotected-clear-control.log
+          if-no-files-found: warn
+          retention-days: 7

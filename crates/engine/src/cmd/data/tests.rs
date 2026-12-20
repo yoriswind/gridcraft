@@ -661,6 +661,73 @@ fn clearing_live_table_column_removes_only_its_saved_criterion() {
 }
 
 #[test]
+fn protected_live_column_clear_baseline() {
+    let values = |value: &str| FilterCriterion::Values { values: vec![value.into()], blanks: false, identities: vec![] };
+    let saved_group = (0, values("keep"));
+    let saved_value = (1, values("old"));
+    let live_value = (0, values("new"));
+    let clear = json!({"column": "B", "clear": true});
+
+    for permit_filtering in [None, Some(true), Some(false)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["keep", "old"], ["keep", "new"], ["keep", "outside"]]}))
+            .unwrap();
+        s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+        {
+            let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.tables[0].filter_button = true;
+            sh.tables[0].filter = vec![saved_group.clone(), saved_value.clone()];
+            sh.autofilter = Some(AutoFilter { range: RangeRef::parse("B1:B3").unwrap(), criteria: vec![live_value.clone()] });
+            sh.rows.entry(1).or_default().hidden = true;
+            sh.rows.entry(3).or_default().hidden = true;
+        }
+        s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+        if let Some(autofilter) = permit_filtering {
+            s.execute("review.protectSheet", json!({"autofilter": autofilter, "formatRows": false})).unwrap();
+        }
+
+        let result = s.execute("data.filterBy", clear.clone());
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let live = sh.autofilter.as_ref().unwrap();
+        assert_eq!(live.range.a1(), "B1:B3");
+        assert!(sh.is_row_hidden(3), "the shortened live operation must leave the outside row alone");
+        if permit_filtering == Some(false) {
+            assert!(result.is_err());
+            assert_eq!(live.criteria, [live_value.clone()]);
+            assert_eq!(sh.tables[0].filter, [saved_group.clone(), saved_value.clone()]);
+            assert!(sh.is_row_hidden(1));
+            println!("AutoFilter denied: both criteria and existing visibility were preserved.");
+            continue;
+        }
+        result.unwrap();
+        assert!(live.criteria.is_empty());
+        assert!(!sh.is_row_hidden(1));
+        let persisted = if permit_filtering.is_some() { vec![saved_group.clone(), saved_value.clone()] } else { vec![saved_group.clone()] };
+        assert_eq!(sh.tables[0].filter, persisted);
+
+        let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name": "protected-filter-baseline.xlsx", "base64": saved["base64"]})).unwrap();
+        let sh = reopened.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.tables[0].filter, persisted);
+        if permit_filtering.is_some() {
+            reopened.execute("review.unprotectSheet", json!({})).unwrap();
+        }
+        reopened.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        reopened.execute("data.reapply", json!({})).unwrap();
+        let sh = reopened.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.is_row_hidden(2), permit_filtering.is_some(), "stale saved B can hide the new row on Reapply");
+        println!(
+            "Sheet protected: {}. Saved B after reopen: {}. Reapply hid the new row: {}.",
+            permit_filtering.is_some(),
+            persisted.len() == 2,
+            sh.is_row_hidden(2)
+        );
+    }
+}
+
+#[test]
 fn clearing_table_mirror_reveals_totals_row_hidden_by_its_live_range() {
     let mut s = Session::new();
     s.new_workbook();
