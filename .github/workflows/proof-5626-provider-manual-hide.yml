@@ -1,0 +1,104 @@
+name: GridCraft 5626 reopened row ownership
+
+on:
+  push:
+    branches: [validation/5626-advanced-clear-62ed6b06]
+
+permissions:
+  contents: read
+
+jobs:
+  provider-controls:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/gridcraft
+          ref: 62ed6b062258b64be1975cebe596aea2c7b124b2
+          path: provider-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Verify the provider tree and compare the table toggle before and after reopening
+        shell: bash
+        run: |
+          consumer=7341738a1d2531c765564da4d7a1a6fb079e06e2
+          test "$(git rev-parse HEAD^)" = "$consumer"
+          test "$(git rev-parse "$consumer^{tree}")" = edd8b3d7cb4e910628783ff05fea57353da9a45d
+          test "$(git diff --name-only "$consumer" HEAD)" = .github/workflows/proof-5626-provider-manual-hide.yml
+          test "$(git -C provider-source rev-parse HEAD)" = 62ed6b062258b64be1975cebe596aea2c7b124b2
+          test "$(git -C provider-source rev-parse 'HEAD^{tree}')" = 7232ec72503f422f5fa8423f4c0fafbfc58891d3
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_PROFILE_TEST_DEBUG=0
+          cd provider-source
+          test "$(git rev-parse HEAD:crates/engine/src/tests.rs)" = 171de20112ca682e9adae8c954ca887dad6cc230
+          cat >>crates/engine/src/tests.rs <<'RUST'
+
+          #[test]
+          fn advanced_filter_hide_across_table_clear_and_xlsx() {
+              let mut observed = Vec::new();
+              for owner in ["table", "manual", "advanced"] {
+                  for reopen in [false, true] {
+                      let mut s = s();
+                      s.execute("range.setValues", json!({"range":"A1","values":[["H"],["a"],["b"]]})).unwrap();
+                      s.execute("range.setValues", json!({"range":"C1","values":[["H"],["a"]]})).unwrap();
+                      s.execute("insert.table", json!({"range":"A1:A3","header":true,"name":"T"})).unwrap();
+                      s.execute("selection.set", json!({"cell":"A1"})).unwrap();
+                      if owner == "manual" {
+                          s.execute("home.hideRows", json!({"rows":"3:3"})).unwrap();
+                      } else if owner == "advanced" {
+                          s.execute("data.advancedFilter", json!({"range":"A1:A3","criteria":"C1:C2"})).unwrap();
+                      }
+                      s.execute("data.filterBy", json!({"column":"A","values":["a"]})).unwrap();
+                      let row = s.doc().unwrap().wb.active().unwrap().rows.get(&2).unwrap();
+                      assert_eq!((row.hidden, row.manual, row.advanced), (true, owner == "manual", owner == "advanced"));
+                      if reopen {
+                          let file = s.execute("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+                          s.execute("file.open", json!({"name":"t.xlsx","base64":file["base64"].as_str().unwrap()})).unwrap();
+                      }
+                      let row = s.doc().unwrap().wb.active().unwrap().rows.get(&2).unwrap();
+                      assert!(row.hidden);
+                      let flags = (row.manual, row.advanced);
+                      s.execute("selection.set", json!({"cell":"A1"})).unwrap();
+                      s.execute("data.filter", json!({})).unwrap();
+                      let sh = s.doc().unwrap().wb.active().unwrap();
+                      assert!(sh.tables[0].filter.is_empty() && sh.autofilter.is_none());
+                      assert!(!sh.is_row_hidden(1));
+                      let hidden = sh.is_row_hidden(2);
+                      println!("owner={owner} reopen={reopen} before_clear={flags:?} hidden_after_clear={hidden}");
+                      observed.push(hidden);
+                  }
+              }
+              assert_eq!(observed, [false, false, true, true, true, true], "clearing the table must preserve the independent hide before and after XLSX");
+          }
+          RUST
+          test "$(git diff --name-only)" = crates/engine/src/tests.rs
+          set -o pipefail
+          cargo test --locked -p gridcraft-engine --lib -- --exact tests::advanced_filter_hide_across_table_clear_and_xlsx --nocapture 2>&1 | tee "$RUNNER_TEMP/advanced-clear.log"
+          grep -Fx 'test tests::advanced_filter_hide_across_table_clear_and_xlsx ... ok' "$RUNNER_TEMP/advanced-clear.log"
+          test "$(grep -c '^owner=' "$RUNNER_TEMP/advanced-clear.log")" = 6
+      - name: Retain the exact provider test output
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5626-advanced-clear-62ed6b06
+          path: ${{ runner.temp }}/advanced-clear.log
+          if-no-files-found: warn
+          retention-days: 7
