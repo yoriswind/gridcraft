@@ -1,0 +1,54 @@
+name: GridCraft 5330 XLSX inspection boundary
+
+on:
+  push:
+    branches: [validation/5330-xlsx-boundary-55ee4707-control-properties]
+
+permissions:
+  contents: read
+
+jobs:
+  xlsx-boundary:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 55ee4707caea4c8487ca9c0291fd826ebcaada66
+          path: gridcraft-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Build the exact Ready CLI and observe the current limits
+        run: |
+          source="$GITHUB_WORKSPACE/gridcraft-source"
+          test "$(git -C "$source" rev-parse HEAD)" = 55ee4707caea4c8487ca9c0291fd826ebcaada66
+          test "$(git -C "$source" rev-parse 'HEAD^{tree}')" = 7a2b6c84c8b812c5b9034a88b3c5295136b5b17b
+          git -C "$source" diff --exit-code HEAD --
+          test "$(git -C craft-fonts-input rev-parse HEAD)" = 37827adc41fd165f9a9234ac40f94dbad353aa69
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CRAFT_FONTS_DIR="$GITHUB_WORKSPACE/craft-fonts-input"
+          export CRAFT_FONTS_REQUIRED=1
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/gridcraft-5330-target"
+          export CARGO_PROFILE_DEV_DEBUG=0
+          (cd "$source" && cargo build --locked -p gridcraft-cli)
+          python -B .github/validation/5330-xlsx-boundary/check_boundary.py "$CARGO_TARGET_DIR/debug/gridcraft-cli" "$RUNNER_TEMP/gridcraft-5330-proof"
+      - name: Retain the bounded observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5330-xlsx-boundary-55ee4707-control-properties
+          path: ${{ runner.temp }}/gridcraft-5330-proof/xlsx-boundary-report.json
+          if-no-files-found: warn
+          retention-days: 7
