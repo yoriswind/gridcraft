@@ -1,0 +1,98 @@
+name: GridCraft 5277 native Linux task-pane accessibility
+
+on:
+  push:
+    branches: [validation/5277-native-accessibility-86c5d5dd-atspi-name]
+
+permissions:
+  contents: read
+
+jobs:
+  atspi:
+    if: github.repository == 'yoriswind/gridcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the validation harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the exact Ready source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 86c5d5dd9805f00576d4f7994fab8f9517a99546
+          path: gridcraft-source
+          persist-credentials: false
+      - name: Check out the source workflow's font input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts-input
+          persist-credentials: false
+      - name: Install the app, display, and AT-SPI dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev \
+            mesa-vulkan-drivers libgl1-mesa-dri xvfb xauth xdotool x11-utils \
+            openbox dbus-daemon dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0
+          python3 -c 'from ctypes import CDLL; CDLL("libxkbcommon-x11.so")'
+          rustup toolchain install 1.100.1 --profile minimal -c rustfmt
+          rustup default 1.100.1
+      - name: Measure the baseline and exercise the candidate through AT-SPI
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gridcraft-5277-target
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts-input
+          CRAFT_FONTS_REQUIRED: '1'
+          WGPU_BACKEND: vulkan
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          ACCESSIBILITY_ENABLED: '1'
+          GRIDCRAFT_CANDIDATE_PATCH_SHA256: b0cfa32f9fa827387e65c864595027b24aba874840a6ba4b1e25958b154f6b01
+        run: |
+          set -o pipefail
+          export GRIDCRAFT_PROOF_DIR="$RUNNER_TEMP/gridcraft-5277-proof"
+          export GRIDCRAFT_SOURCE="$GITHUB_WORKSPACE/gridcraft-source"
+          export GRIDCRAFT_HARNESS="$GITHUB_WORKSPACE/.github/validation/5277-atspi"
+          mkdir -p "$GRIDCRAFT_PROOF_DIR"
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" dbus-run-session -- bash -e <<'X11'
+          openbox --sm-disable >"$RUNNER_TEMP/gridcraft-5277-openbox.log" 2>&1 &
+          manager=$!
+          trap 'kill "$manager" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; then
+              break
+            fi
+            kill -0 "$manager"
+            sleep 0.25
+          done
+          xprop -root _NET_SUPPORTING_WM_CHECK | grep 'window id # 0x'
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+            --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
+          /usr/bin/python3 "$GRIDCRAFT_HARNESS/atspi_probe.py" "$GRIDCRAFT_PROOF_DIR/calibration.json"
+          GRIDCRAFT_PROOF_PHASE=baseline GRIDCRAFT_PROOF_TREE=92e9eaffb262bebc93c5f586d57905fa3541c363 \
+            /usr/bin/python3 "$GRIDCRAFT_HARNESS/task-pane.py" run "$GRIDCRAFT_PROOF_DIR/baseline" "$GRIDCRAFT_SOURCE"
+          GRIDCRAFT_PROOF_PHASE=candidate GRIDCRAFT_PROOF_TREE=be75aa2cee09e16358d035e324706b9a09c42c6b \
+            /usr/bin/python3 "$GRIDCRAFT_HARNESS/task-pane.py" run "$GRIDCRAFT_PROOF_DIR/candidate" "$GRIDCRAFT_SOURCE"
+          X11
+          cd "$GRIDCRAFT_SOURCE"
+          rustfmt --check --edition 2024 crates/ui-egui/src/panes.rs crates/ui-egui/tests/it/comments_pane.rs
+          cargo test --locked -p gridcraft-ui-egui --test it -- \
+            --exact comments_pane::inspect_reports_the_rendered_task_pane_without_changing_the_workbook \
+            2>&1 | tee "$RUNNER_TEMP/gridcraft-5277-focused-test.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/gridcraft-5277-focused-test.log"
+      - name: Retain only the accessibility and window observations
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gridcraft-5277-atspi-86c5d5dd
+          path: |
+            ${{ runner.temp }}/gridcraft-5277-proof/calibration.json
+            ${{ runner.temp }}/gridcraft-5277-proof/baseline/x11-pane.json
+            ${{ runner.temp }}/gridcraft-5277-proof/candidate/x11-pane.json
+          if-no-files-found: warn
+          retention-days: 7
