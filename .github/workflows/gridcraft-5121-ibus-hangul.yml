@@ -1,8 +1,8 @@
-name: GridCraft 5121 OS Hangul composition diagnostic
+name: GridCraft 5121 passive Web input mode diagnostic
 
 on:
   push:
-    branches: [validation/5121-ibus-hangul-ed99f550-r3]
+    branches: [validation/5121-passive-input-mode-ed99f550]
 
 permissions:
   contents: read
@@ -57,7 +57,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: gridcraft-ibus-hangul-5121-ed99f550-r3
+          name: gridcraft-5121-passive-input-mode-ed99f550
           path: ${{ runner.temp }}/ime-runtime.json
           if-no-files-found: warn
           retention-days: 7

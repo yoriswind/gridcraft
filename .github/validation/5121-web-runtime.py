@@ -142,10 +142,16 @@ def controls(server_port, report):
         # Chromium can clear preedit before delivering the trusted text commit.
         assert witnessed_first_syllable(report["calibration_witness"]), "The calibration lacked trusted Hangul preedit and committed text"
 
-    def run(coarse, explicit=False):
-        mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
+    def emulate(coarse):
         cdp("Emulation.setDeviceMetricsOverride", width=1024, height=768, deviceScaleFactor=1, mobile=coarse)
         cdp("Emulation.setTouchEmulationEnabled", enabled=coarse, maxTouchPoints=1)
+
+    def run(coarse, explicit=False, keep_passive_input=False, input_hint=None):
+        mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
+        if keep_passive_input:
+            mode = "coarse kept input" if input_hint is None else "coarse kept input with hint"
+        startup_coarse = coarse and not keep_passive_input
+        emulate(startup_coarse)
         cdp("Page.navigate", url=f"http://127.0.0.1:{server_port}/index.html?webgl&profile={mode.replace(' ', '-')}")
         wait_for(
             lambda: evaluate("Boolean(window.gridcraftImeEvidence && typeof window.gridcraft?.execute === 'function' && !document.getElementById('gridcraft_loading'))"),
@@ -153,17 +159,27 @@ def controls(server_port, report):
         )
         start = snapshot(f"{mode} startup")
         assert (start["coarse"], start["noHover"], start["fine"], start["hover"]) == (
-            coarse, coarse, not coarse, not coarse
+            startup_coarse, startup_coarse, not startup_coarse, not startup_coarse
         ), start
         assert start["events"][0]["label"] == "before app startup", start
-        if coarse:
+        agent = '''document.querySelector('#gridcraft_canvas + input[type="text"][autocapitalize="off"]')'''
+        if keep_passive_input:
+            # The app chooses its passive IME policy at startup. Keep the ordinary
+            # request, then switch the browser to coarse media without reloading.
+            wait_for(lambda: evaluate(f"document.activeElement === {agent}"), f"{mode} initial text agent")
+            if input_hint is not None:
+                evaluate(f"{agent}.setAttribute('inputmode', {json.dumps(input_hint)})")
+            emulate(coarse)
+            switched = snapshot(f"{mode} after switching to coarse media")
+            assert switched["coarse"] and switched["noHover"] and not switched["fine"] and not switched["hover"]
+        elif coarse:
             wait_element("CANVAS", f"{mode} startup settled")
         x, y, _, _ = wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.grid)"), f"{mode} grid bounds")
         previous = cell()
         x, y = x + 93, y + 32
         send_pointer(x, y, coarse)
         selected = wait_for(lambda: (now if (now := cell()) != previous else None), f"{mode} passive selection")
-        expected_surface = "CANVAS" if coarse else "INPUT"
+        expected_surface = "CANVAS" if startup_coarse else "INPUT"
         wait_element(expected_surface, f"{mode} selected cell focus")
         assert evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"), "Passive selection opened the cell editor"
         report["selections"][mode] = selected
@@ -174,6 +190,9 @@ def controls(server_port, report):
             cell_value = "window.gridcraft.execute('cell.get', {cell: " + json.dumps(selected) + "}).then(v => v.input)"
             assert evaluate(cell_value) in ("", None), "The IME test cell must start blank"
             start = snapshot(f"{mode} before native keys")
+            if keep_passive_input:
+                assert evaluate(f"document.activeElement === {agent}"), "Passive selection lost its text agent"
+                assert start["active"]["inputMode"] == input_hint, start["active"]
             native("g", "k", "s", "Return")
             time.sleep(0.5)
             draft = evaluate("window.gridcraft.uiInspect().then(v => v.editor?.text ?? null)")
@@ -181,8 +200,10 @@ def controls(server_port, report):
                 native("Return")
                 wait_for(lambda: evaluate("window.gridcraft.uiInspect().then(v => v.editor === null)"), "commit editor")
             end = snapshot(f"{mode} after native keys")
-            events = end["events"][max(0, len(start["events"]) - 1):]
+            events = end["events"][len(start["events"]):]
+            first_press = next(event for event in events if event.get("type") == "keydown" and event.get("trusted"))
             result = {"cell": selected, "draft": draft, "committed": evaluate(cell_value),
+                      "first_key_target": first_press["target"],
                       "witness": hangul_witness(events)}
             report["ime"][mode] = result
             return
@@ -214,6 +235,8 @@ def controls(server_port, report):
                 and witnessed_first_syllable(report["ime"][mode]["witness"])
                 for mode in ("fine", "coarse explicit")
             )
+            run(True, keep_passive_input=True)
+            run(True, keep_passive_input=True, input_hint="none")
             return
         run(True)
         run(False)
