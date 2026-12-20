@@ -40,6 +40,21 @@ def webdriver(method, path, payload=None):
         return json.load(response)["value"]
 
 
+def hangul_witness(events):
+    return {
+        "trusted_preedit": [event.get("data") for event in events
+                            if event.get("trusted") and event.get("type") == "compositionupdate"],
+        "trusted_insert_text": [event.get("data") for event in events
+                                if event.get("trusted") and event.get("type") == "input"
+                                and event.get("inputType") == "insertText"
+                                and event.get("composing") is False],
+    }
+
+
+def witnessed_first_syllable(witness):
+    return "\ud55c" in witness["trusted_preedit"] and witness["trusted_insert_text"] == ["\ud55c"]
+
+
 def controls(server_port, report):
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
@@ -122,9 +137,10 @@ def controls(server_port, report):
         result = snapshot("IBus calibration in plain HTML input")
         text = evaluate("document.getElementById('probe').value")
         report["plain_input"] = text
+        report["calibration_witness"] = hangul_witness(result["events"])
         assert text == "\ud55c", f"The Chromium/IBus calibration produced {text!r}"
-        assert any(e.get("type") == "compositionend" and e.get("trusted") and e.get("data") == "\ud55c"
-                   for e in result["events"]), "The calibration lacked a trusted Hangul composition"
+        # Chromium can clear preedit before delivering the trusted text commit.
+        assert witnessed_first_syllable(report["calibration_witness"]), "The calibration lacked trusted Hangul preedit and committed text"
 
     def run(coarse, explicit=False):
         mode = ("coarse explicit" if explicit else "coarse") if coarse else "fine"
@@ -167,8 +183,7 @@ def controls(server_port, report):
             end = snapshot(f"{mode} after native keys")
             events = end["events"][max(0, len(start["events"]) - 1):]
             result = {"cell": selected, "draft": draft, "committed": evaluate(cell_value),
-                      "trusted_composition_end": [e.get("data") for e in events
-                                                  if e.get("type") == "compositionend" and e.get("trusted")]}
+                      "witness": hangul_witness(events)}
             report["ime"][mode] = result
             return
         if not coarse:
@@ -194,9 +209,11 @@ def controls(server_port, report):
             run(False)
             run(True)
             run(True, explicit=True)
-            report["ime_controls_exact"] = all(report["ime"][mode]["committed"] == "\ud55c" and
-                                               report["ime"][mode]["trusted_composition_end"] == ["\ud55c"]
-                                               for mode in ("fine", "coarse explicit"))
+            report["ime_controls_exact"] = all(
+                report["ime"][mode]["committed"] == "\ud55c"
+                and witnessed_first_syllable(report["ime"][mode]["witness"])
+                for mode in ("fine", "coarse explicit")
+            )
             return
         run(True)
         run(False)
